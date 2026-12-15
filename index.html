@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Rotji - Step 1</title>
+<title>Rotji - Step 2</title>
 <style>
   html, body {
     margin: 0;
@@ -21,50 +21,198 @@
 <canvas id="game"></canvas>
 
 <script>
-// ===== ROTJI - STEP 1: MOVING PLAYER =====
+// ===== ROTJI - STEP 2: ROT CITY (camera, big map, solid buildings, districts, landmarks) =====
 
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
+canvas.addEventListener("contextmenu", e => e.preventDefault());
 
-// ---- World settings (we'll grow this in Step 2) ----
-const WORLD = 960;        // world is a 960 x 960 square
-const BLOCK = 160;        // distance between road centers
-const ROAD = 56;          // road width
+// ---------- World settings ----------
+const B = 200;               // block size (distance between road centers)
+const ROAD = 64;             // road width
+const N = 16;                // city is N x N blocks
+const W = B * N;             // world size (3200 x 3200)
+const ZOOM = 640;            // how many world units fit across the shorter screen side
+const RIVER_ROW = 8;         // block row where the river runs
+const BRIDGES = [
+  { col: 3, name: "OLD BRIDGE" },
+  { col: 8, name: "ROTJI BRIDGE" }
+];
 
-// ---- Player ----
-const player = {
-  x: WORLD / 2,
-  y: WORLD / 2,
-  size: 22,
-  speed: 220              // pixels per second
+// River rectangle (full width of the city)
+const RIVER_Y0 = RIVER_ROW * B + ROAD / 2;
+const RIVER_Y1 = (RIVER_ROW + 1) * B - ROAD / 2;
+
+// Park (2 x 2 blocks, south of the river)
+const PARK = { x: 7 * B + ROAD / 2, y: 10 * B + ROAD / 2, w: 2 * B - ROAD, h: 2 * B - ROAD };
+
+// Landmarks (block positions)
+const LANDMARKS = [
+  { bx: 7,  by: 3, name: "ROTJI TOWER", color: "#c9a227", depth: 46, tower: true },
+  { bx: 6,  by: 4, name: "ROTJI MALL",  color: "#b5338f", depth: 22 },
+  { bx: 10, by: 5, name: "ROTJI CAFE",  color: "#d9822b", depth: 10, shrink: true }
+];
+
+// District colors for buildings
+const PAL = {
+  "WESTSIDE":  ["#9a5f4e", "#a86b58", "#8a5242"],
+  "DOWNTOWN":  ["#5f7596", "#6b7d99", "#55657f", "#7889a6"],
+  "EASTGATE":  ["#b59b6e", "#a88e63", "#c2a97c"],
+  "OLD ROT":   ["#7a5a48", "#6d5040", "#855f4a"],
+  "PARK SIDE": ["#c9c3b0", "#bdb7a4", "#d4cdb8"],
+  "SOUTHPORT": ["#5d7f86", "#6c8d94", "#4f6f76"]
 };
 
-// ---- Screen scaling: fit the whole world on screen ----
-let scale = 1, offsetX = 0, offsetY = 0;
+function districtOf(bx, by) {
+  if (by < RIVER_ROW) {
+    if (bx < 5) return "WESTSIDE";
+    if (bx <= 10) return "DOWNTOWN";
+    return "EASTGATE";
+  }
+  if (by === RIVER_ROW) return "ROTJI RIVER";
+  if (bx < 5) return "OLD ROT";
+  if (bx <= 10) return "PARK SIDE";
+  return "SOUTHPORT";
+}
+
+// ---------- Helpers ----------
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const c = v => Math.max(0, Math.min(255, Math.round(v * f)));
+  return `rgb(${c((n >> 16) & 255)},${c((n >> 8) & 255)},${c(n & 255)})`;
+}
+
+function inPark(bx, by) {
+  return bx >= 7 && bx <= 8 && by >= 10 && by <= 11;
+}
+
+// ---------- Build the city once ----------
+const buildings = [];   // each: {x,y,w,h,roof,wall,depth,name?,tower?}
+const solids = [];      // rectangles the player cannot walk through
+const trees = [];
+
+(function buildCity() {
+  const rnd = mulberry32(2026);
+
+  for (let by = 0; by < N; by++) {
+    for (let bx = 0; bx < N; bx++) {
+      if (by === RIVER_ROW || inPark(bx, by)) continue;
+
+      const district = districtOf(bx, by);
+      const pal = PAL[district];
+      const pad = 12;
+      const x0 = bx * B + ROAD / 2 + pad;
+      const y0 = by * B + ROAD / 2 + pad;
+      const bw = B - ROAD - pad * 2;
+      const bh = bw;
+
+      const lm = LANDMARKS.find(l => l.bx === bx && l.by === by);
+      if (lm) {
+        let x = x0, y = y0, w = bw, h = bh;
+        if (lm.shrink) { x += 14; y += 14; w -= 28; h -= 28; }
+        buildings.push({ x, y, w, h, roof: lm.color, wall: shade(lm.color, 0.55), depth: lm.depth, name: lm.name, tower: lm.tower });
+        solids.push({ x, y, w, h });
+        continue;
+      }
+
+      const dBase = district === "DOWNTOWN" ? 14 : 6;
+      const dVar = district === "DOWNTOWN" ? 20 : 10;
+      const gap = 8;
+      const parts = [];
+      const r = rnd();
+
+      if (r < 0.3) {
+        parts.push([x0, y0, bw, bh]);
+      } else if (r < 0.65) {
+        if (rnd() < 0.5) {
+          const w2 = (bw - gap) / 2;
+          parts.push([x0, y0, w2, bh], [x0 + w2 + gap, y0, w2, bh]);
+        } else {
+          const h2 = (bh - gap) / 2;
+          parts.push([x0, y0, bw, h2], [x0, y0 + h2 + gap, bw, h2]);
+        }
+      } else {
+        const w2 = (bw - gap) / 2, h2 = (bh - gap) / 2;
+        parts.push([x0, y0, w2, h2], [x0 + w2 + gap, y0, w2, h2],
+                   [x0, y0 + h2 + gap, w2, h2], [x0 + w2 + gap, y0 + h2 + gap, w2, h2]);
+      }
+
+      for (const [x, y, w, h] of parts) {
+        const base = pal[Math.floor(rnd() * pal.length)];
+        const roof = shade(base, 0.9 + rnd() * 0.25);
+        buildings.push({ x, y, w, h, roof, wall: shade(base, 0.55), depth: dBase + rnd() * dVar });
+        solids.push({ x, y, w, h });
+      }
+    }
+  }
+
+  // Water (solid) with gaps at the bridges
+  const cols = BRIDGES.map(b => b.col).sort((a, b) => a - b);
+  let cursor = 0;
+  for (const c of cols) {
+    const x1 = c * B - ROAD / 2;
+    solids.push({ x: cursor, y: RIVER_Y0, w: x1 - cursor, h: RIVER_Y1 - RIVER_Y0 });
+    cursor = c * B + ROAD / 2;
+  }
+  solids.push({ x: cursor, y: RIVER_Y0, w: W - cursor, h: RIVER_Y1 - RIVER_Y0 });
+
+  // Park fountain (solid) and trees (decoration)
+  solids.push({ x: PARK.x + PARK.w / 2 - 30, y: PARK.y + PARK.h / 2 - 30, w: 60, h: 60 });
+  for (let i = 0; i < 38; i++) {
+    const tx = PARK.x + 16 + rnd() * (PARK.w - 32);
+    const ty = PARK.y + 16 + rnd() * (PARK.h - 32);
+    if (Math.hypot(tx - (PARK.x + PARK.w / 2), ty - (PARK.y + PARK.h / 2)) < 60) continue;
+    trees.push({ x: tx, y: ty, r: 10 + rnd() * 8, c: rnd() });
+  }
+
+  buildings.sort((a, b) => a.y - b.y);
+})();
+
+// ---------- Player ----------
+const player = { x: 8 * B, y: 4 * B, size: 20, speed: 230 };
+
+// ---------- Screen / camera ----------
+let scale = 1;
+let camX = 0, camY = 0;
 
 function resize() {
   const dpr = window.devicePixelRatio || 1;
   canvas.width = window.innerWidth * dpr;
   canvas.height = window.innerHeight * dpr;
-  scale = Math.min(canvas.width, canvas.height) / WORLD;
-  offsetX = (canvas.width - WORLD * scale) / 2;
-  offsetY = (canvas.height - WORLD * scale) / 2;
+  scale = Math.min(canvas.width, canvas.height) / ZOOM;
 }
 window.addEventListener("resize", resize);
 resize();
 
-// ---- Keyboard input (WASD + arrow keys) ----
+function updateCamera() {
+  const vw = canvas.width / scale;
+  const vh = canvas.height / scale;
+  camX = player.x - vw / 2;
+  camY = player.y - vh / 2;
+  camX = vw >= W ? (W - vw) / 2 : Math.max(0, Math.min(W - vw, camX));
+  camY = vh >= W ? (W - vh) / 2 : Math.max(0, Math.min(W - vh, camY));
+}
+
+// ---------- Input: keyboard ----------
 const keys = {};
 window.addEventListener("keydown", e => { keys[e.key.toLowerCase()] = true; });
 window.addEventListener("keyup", e => { keys[e.key.toLowerCase()] = false; });
 
-// ---- Touch joystick (appears where you touch) ----
+// ---------- Input: touch joystick ----------
 const joy = { active: false, id: null, baseX: 0, baseY: 0, knobX: 0, knobY: 0, dx: 0, dy: 0 };
-const JOY_RADIUS = 60;    // in screen CSS pixels
+const JOY_RADIUS = 60;
 
 canvas.addEventListener("pointerdown", e => {
-  if (e.pointerType === "mouse") return;   // mouse users use the keyboard
-  if (joy.active) return;
+  if (e.pointerType === "mouse" || joy.active) return;
   joy.active = true;
   joy.id = e.pointerId;
   joy.baseX = joy.knobX = e.clientX;
@@ -72,22 +220,17 @@ canvas.addEventListener("pointerdown", e => {
   joy.dx = joy.dy = 0;
   canvas.setPointerCapture(e.pointerId);
 });
-
 canvas.addEventListener("pointermove", e => {
   if (!joy.active || e.pointerId !== joy.id) return;
   let vx = e.clientX - joy.baseX;
   let vy = e.clientY - joy.baseY;
   const dist = Math.hypot(vx, vy);
-  if (dist > JOY_RADIUS) {
-    vx = (vx / dist) * JOY_RADIUS;
-    vy = (vy / dist) * JOY_RADIUS;
-  }
+  if (dist > JOY_RADIUS) { vx = vx / dist * JOY_RADIUS; vy = vy / dist * JOY_RADIUS; }
   joy.knobX = joy.baseX + vx;
   joy.knobY = joy.baseY + vy;
-  joy.dx = vx / JOY_RADIUS;   // -1 to 1
-  joy.dy = vy / JOY_RADIUS;   // -1 to 1
+  joy.dx = vx / JOY_RADIUS;
+  joy.dy = vy / JOY_RADIUS;
 });
-
 function endJoy(e) {
   if (e.pointerId !== joy.id) return;
   joy.active = false;
@@ -96,68 +239,210 @@ function endJoy(e) {
 canvas.addEventListener("pointerup", endJoy);
 canvas.addEventListener("pointercancel", endJoy);
 
-// ---- Update ----
+// ---------- Collisions ----------
+function hitsSolid(x, y) {
+  const half = player.size / 2;
+  const l = x - half, r = x + half, t = y - half, b = y + half;
+  for (let i = 0; i < solids.length; i++) {
+    const s = solids[i];
+    if (r > s.x && l < s.x + s.w && b > s.y && t < s.y + s.h) return true;
+  }
+  return false;
+}
+
+// ---------- Location names (districts, bridges) ----------
+function locationName() {
+  const x = player.x, y = player.y;
+  if (y >= RIVER_Y0 && y <= RIVER_Y1) {
+    for (const br of BRIDGES) {
+      if (Math.abs(x - br.col * B) <= ROAD / 2) return br.name;
+    }
+    return "ROTJI RIVER";
+  }
+  if (x >= PARK.x && x <= PARK.x + PARK.w && y >= PARK.y && y <= PARK.y + PARK.h) return "ROTJI PARK";
+  const bx = Math.max(0, Math.min(N - 1, Math.floor(x / B)));
+  const by = Math.max(0, Math.min(N - 1, Math.floor(y / B)));
+  return districtOf(bx, by);
+}
+
+let currentPlace = "";
+let bannerTime = 0;
+
+// ---------- Update ----------
 function update(dt) {
   let dx = 0, dy = 0;
-
-  // keyboard
   if (keys["w"] || keys["arrowup"]) dy -= 1;
   if (keys["s"] || keys["arrowdown"]) dy += 1;
   if (keys["a"] || keys["arrowleft"]) dx -= 1;
   if (keys["d"] || keys["arrowright"]) dx += 1;
-
-  // joystick (overrides keyboard when in use)
   if (joy.active) { dx = joy.dx; dy = joy.dy; }
 
-  // keep diagonal speed the same as straight speed
   const len = Math.hypot(dx, dy);
   if (len > 1) { dx /= len; dy /= len; }
 
-  player.x += dx * player.speed * dt;
-  player.y += dy * player.speed * dt;
+  // move one axis at a time so you slide along walls
+  const nx = player.x + dx * player.speed * dt;
+  if (!hitsSolid(nx, player.y)) player.x = nx;
+  const ny = player.y + dy * player.speed * dt;
+  if (!hitsSolid(player.x, ny)) player.y = ny;
 
-  // stay inside the world
   const half = player.size / 2;
-  player.x = Math.max(half, Math.min(WORLD - half, player.x));
-  player.y = Math.max(half, Math.min(WORLD - half, player.y));
+  player.x = Math.max(half, Math.min(W - half, player.x));
+  player.y = Math.max(half, Math.min(W - half, player.y));
+
+  const place = locationName();
+  if (place !== currentPlace) {
+    currentPlace = place;
+    bannerTime = 3;
+  }
+  if (bannerTime > 0) bannerTime -= dt;
+
+  updateCamera();
 }
 
-// ---- Draw the city ----
-function drawCity() {
-  // blocks / ground
-  ctx.fillStyle = "#4a5a4a";
-  ctx.fillRect(0, 0, WORLD, WORLD);
+// ---------- Drawing helpers ----------
+function label(text, cx, cy, size, color) {
+  ctx.font = `bold ${size}px Arial, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineWidth = size / 5;
+  ctx.strokeStyle = "rgba(0,0,0,0.75)";
+  ctx.strokeText(text, cx, cy);
+  ctx.fillStyle = color;
+  ctx.fillText(text, cx, cy);
+}
+
+// ---------- Draw the city ----------
+function drawWorld(t) {
+  const vw = canvas.width / scale, vh = canvas.height / scale;
+  const vx0 = camX - 40, vy0 = camY - 40, vx1 = camX + vw + 40, vy1 = camY + vh + 40;
+
+  // sidewalk ground
+  ctx.fillStyle = "#7d8086";
+  ctx.fillRect(0, 0, W, W);
 
   // roads
-  ctx.fillStyle = "#2b2b2f";
-  for (let p = BLOCK / 2; p < WORLD; p += BLOCK) {
-    ctx.fillRect(p - ROAD / 2, 0, ROAD, WORLD);   // vertical streets
-    ctx.fillRect(0, p - ROAD / 2, WORLD, ROAD);   // horizontal streets
-  }
+  const i0 = Math.max(0, Math.floor(vx0 / B) - 1), i1 = Math.min(N, Math.ceil(vx1 / B) + 1);
+  const j0 = Math.max(0, Math.floor(vy0 / B) - 1), j1 = Math.min(N, Math.ceil(vy1 / B) + 1);
 
-  // dashed center lines
+  ctx.fillStyle = "#2b2b2f";
+  for (let i = i0; i <= i1; i++) ctx.fillRect(i * B - ROAD / 2, 0, ROAD, W);
+  for (let j = j0; j <= j1; j++) ctx.fillRect(0, j * B - ROAD / 2, W, ROAD);
+
+  // dashed center lines (only between intersections)
   ctx.strokeStyle = "#e8c547";
   ctx.lineWidth = 2;
-  ctx.setLineDash([14, 14]);
-  for (let p = BLOCK / 2; p < WORLD; p += BLOCK) {
-    ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, WORLD); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(WORLD, p); ctx.stroke();
+  ctx.setLineDash([14, 12]);
+  ctx.beginPath();
+  for (let i = i0; i <= i1; i++) {
+    for (let s = j0; s < j1; s++) {
+      ctx.moveTo(i * B, s * B + ROAD / 2 + 6);
+      ctx.lineTo(i * B, (s + 1) * B - ROAD / 2 - 6);
+    }
   }
+  for (let j = j0; j <= j1; j++) {
+    for (let s = i0; s < i1; s++) {
+      ctx.moveTo(s * B + ROAD / 2 + 6, j * B);
+      ctx.lineTo((s + 1) * B - ROAD / 2 - 6, j * B);
+    }
+  }
+  ctx.stroke();
   ctx.setLineDash([]);
 
-  // simple building blocks (placeholders for Step 2)
-  ctx.fillStyle = "#6b6f78";
-  for (let bx = 0; bx < WORLD; bx += BLOCK) {
-    for (let by = 0; by < WORLD; by += BLOCK) {
-      const pad = ROAD / 2 + 10;
-      ctx.fillRect(bx + pad, by + pad, BLOCK - pad * 2, BLOCK - pad * 2);
+  // river
+  if (vy1 > RIVER_Y0 && vy0 < RIVER_Y1) {
+    ctx.fillStyle = "#2a5d8f";
+    ctx.fillRect(0, RIVER_Y0, W, RIVER_Y1 - RIVER_Y0);
+    ctx.strokeStyle = "rgba(255,255,255,0.18)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    const startX = Math.floor(vx0 / 90) * 90;
+    for (let x = startX; x < vx1; x += 90) {
+      for (let k = 0; k < 3; k++) {
+        const yy = RIVER_Y0 + 24 + k * 44 + Math.sin(t * 1.5 + x * 0.05 + k) * 4;
+        ctx.moveTo(x, yy);
+        ctx.lineTo(x + 30, yy);
+      }
     }
+    ctx.stroke();
+
+    // bridges
+    for (const br of BRIDGES) {
+      const bx = br.col * B;
+      const big = br.name === "ROTJI BRIDGE";
+      ctx.fillStyle = big ? "#3a3a44" : "#34343a";
+      ctx.fillRect(bx - ROAD / 2, RIVER_Y0 - 2, ROAD, RIVER_Y1 - RIVER_Y0 + 4);
+      // rails
+      ctx.fillStyle = big ? "#d9b84a" : "#9a9a9a";
+      ctx.fillRect(bx - ROAD / 2, RIVER_Y0 - 2, 4, RIVER_Y1 - RIVER_Y0 + 4);
+      ctx.fillRect(bx + ROAD / 2 - 4, RIVER_Y0 - 2, 4, RIVER_Y1 - RIVER_Y0 + 4);
+      // center dashes
+      ctx.strokeStyle = "#e8c547";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([14, 12]);
+      ctx.beginPath(); ctx.moveTo(bx, RIVER_Y0); ctx.lineTo(bx, RIVER_Y1); ctx.stroke();
+      ctx.setLineDash([]);
+      if (big) {
+        // stone towers on both sides
+        ctx.fillStyle = "#8c7f6a";
+        const mid = (RIVER_Y0 + RIVER_Y1) / 2;
+        ctx.fillRect(bx - ROAD / 2 - 30, mid - 22, 26, 44);
+        ctx.fillRect(bx + ROAD / 2 + 4, mid - 22, 26, 44);
+        ctx.fillStyle = "#ffd76a";
+        for (let k = 0; k < 4; k++) {
+          ctx.beginPath(); ctx.arc(bx - ROAD / 2 + 2, RIVER_Y0 + 14 + k * 34, 3, 0, 7); ctx.fill();
+          ctx.beginPath(); ctx.arc(bx + ROAD / 2 - 2, RIVER_Y0 + 14 + k * 34, 3, 0, 7); ctx.fill();
+        }
+      }
+      label(br.name, bx + ROAD / 2 + 80, (RIVER_Y0 + RIVER_Y1) / 2, 16, "#ffffff");
+    }
+  }
+
+  // park
+  ctx.fillStyle = "#3f7a3f";
+  ctx.fillRect(PARK.x, PARK.y, PARK.w, PARK.h);
+  ctx.fillStyle = "#c9bd98";                         // paths
+  ctx.fillRect(PARK.x + PARK.w / 2 - 8, PARK.y, 16, PARK.h);
+  ctx.fillRect(PARK.x, PARK.y + PARK.h / 2 - 8, PARK.w, 16);
+  ctx.fillStyle = "#8fb8d8";                         // fountain
+  ctx.beginPath(); ctx.arc(PARK.x + PARK.w / 2, PARK.y + PARK.h / 2, 32, 0, 7); ctx.fill();
+  ctx.fillStyle = "#cfe6f5";
+  ctx.beginPath(); ctx.arc(PARK.x + PARK.w / 2, PARK.y + PARK.h / 2, 14, 0, 7); ctx.fill();
+  for (const tr of trees) {
+    ctx.fillStyle = tr.c < 0.5 ? "#2c5f2c" : "#357035";
+    ctx.beginPath(); ctx.arc(tr.x, tr.y, tr.r, 0, 7); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.08)";
+    ctx.beginPath(); ctx.arc(tr.x - 3, tr.y - 3, tr.r * 0.5, 0, 7); ctx.fill();
+  }
+  label("ROTJI PARK", PARK.x + PARK.w / 2, PARK.y + 22, 18, "#ffffff");
+
+  // buildings (wall first, roof on top gives a simple 3D look)
+  for (const b of buildings) {
+    if (b.x > vx1 || b.x + b.w < vx0 || b.y > vy1 || b.y + b.h + b.depth < vy0) continue;
+    ctx.fillStyle = b.wall;
+    ctx.fillRect(b.x, b.y + b.depth, b.w, b.h);
+    ctx.fillStyle = b.roof;
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.strokeStyle = "rgba(0,0,0,0.25)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    if (b.tower) {
+      ctx.fillStyle = shade(b.roof, 1.25);
+      ctx.fillRect(b.x + b.w * 0.25, b.y + b.h * 0.25, b.w * 0.5, b.h * 0.5);
+    }
+  }
+  // landmark labels on top
+  for (const b of buildings) {
+    if (!b.name) continue;
+    if (b.x > vx1 || b.x + b.w < vx0 || b.y > vy1 || b.y + b.h < vy0) continue;
+    label(b.name, b.x + b.w / 2, b.y + b.h / 2, 15, "#ffffff");
   }
 }
 
-// ---- Draw the player ----
 function drawPlayer() {
   const s = player.size;
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  ctx.fillRect(player.x - s / 2 + 3, player.y - s / 2 + 3, s, s);
   ctx.fillStyle = "#ff4d4d";
   ctx.fillRect(player.x - s / 2, player.y - s / 2, s, s);
   ctx.strokeStyle = "#fff";
@@ -165,54 +450,63 @@ function drawPlayer() {
   ctx.strokeRect(player.x - s / 2, player.y - s / 2, s, s);
 }
 
-// ---- Draw the joystick (screen space) ----
+// ---------- Screen-space UI ----------
 function drawJoystick() {
   if (!joy.active) return;
   const dpr = window.devicePixelRatio || 1;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 0.5;
-  ctx.fillStyle = "#ffffff";
-  ctx.beginPath();
-  ctx.arc(joy.baseX * dpr, joy.baseY * dpr, JOY_RADIUS * dpr, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.fillStyle = "#fff";
+  ctx.beginPath(); ctx.arc(joy.baseX * dpr, joy.baseY * dpr, JOY_RADIUS * dpr, 0, 7); ctx.fill();
   ctx.globalAlpha = 0.85;
-  ctx.beginPath();
-  ctx.arc(joy.knobX * dpr, joy.knobY * dpr, 26 * dpr, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.beginPath(); ctx.arc(joy.knobX * dpr, joy.knobY * dpr, 26 * dpr, 0, 7); ctx.fill();
   ctx.globalAlpha = 1;
 }
 
-// ---- Draw the HUD ----
 function drawHUD() {
   const dpr = window.devicePixelRatio || 1;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.lineWidth = 3 * dpr;
+  ctx.strokeStyle = "rgba(0,0,0,0.7)";
   ctx.fillStyle = "#fff";
   ctx.font = `bold ${18 * dpr}px Arial, sans-serif`;
-  ctx.fillText("ROTJI  |  Step 1", 14 * dpr, 28 * dpr);
+  ctx.strokeText("ROTJI  |  Step 2", 14 * dpr, 28 * dpr);
+  ctx.fillText("ROTJI  |  Step 2", 14 * dpr, 28 * dpr);
   ctx.font = `${13 * dpr}px Arial, sans-serif`;
-  ctx.globalAlpha = 0.7;
-  ctx.fillText("Move: WASD / arrows, or touch and drag", 14 * dpr, 48 * dpr);
-  ctx.globalAlpha = 1;
+  ctx.strokeText("Rot City: " + currentPlace, 14 * dpr, 48 * dpr);
+  ctx.fillText("Rot City: " + currentPlace, 14 * dpr, 48 * dpr);
+
+  // district banner
+  if (bannerTime > 0) {
+    const a = Math.min(1, bannerTime);
+    ctx.globalAlpha = a;
+    ctx.textAlign = "center";
+    ctx.font = `bold ${34 * dpr}px Arial, sans-serif`;
+    ctx.lineWidth = 6 * dpr;
+    ctx.strokeStyle = "rgba(0,0,0,0.8)";
+    ctx.strokeText(currentPlace, canvas.width / 2, 110 * dpr);
+    ctx.fillStyle = "#ffd76a";
+    ctx.fillText(currentPlace, canvas.width / 2, 110 * dpr);
+    ctx.globalAlpha = 1;
+  }
 }
 
-// ---- Main loop ----
+// ---------- Main loop ----------
 let last = performance.now();
-
 function loop(now) {
-  const dt = Math.min((now - last) / 1000, 0.05);   // cap to avoid big jumps
+  const dt = Math.min((now - last) / 1000, 0.05);
   last = now;
-
   update(dt);
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = "#111";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // draw world scaled to fit the screen
-  ctx.setTransform(scale, 0, 0, scale, offsetX, offsetY);
-  drawCity();
+  ctx.setTransform(scale, 0, 0, scale, -camX * scale, -camY * scale);
+  drawWorld(now / 1000);
   drawPlayer();
 
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
   drawJoystick();
   drawHUD();
 
