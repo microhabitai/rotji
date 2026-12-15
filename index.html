@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Rotji - Step 1</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #111;
+    overflow: hidden;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<script>
+// ===== ROTJI - STEP 1: MOVING PLAYER =====
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+// ---- World settings (we'll grow this in Step 2) ----
+const WORLD = 960;        // world is a 960 x 960 square
+const BLOCK = 160;        // distance between road centers
+const ROAD = 56;          // road width
+
+// ---- Player ----
+const player = {
+  x: WORLD / 2,
+  y: WORLD / 2,
+  size: 22,
+  speed: 220              // pixels per second
+};
+
+// ---- Screen scaling: fit the whole world on screen ----
+let scale = 1, offsetX = 0, offsetY = 0;
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = window.innerWidth * dpr;
+  canvas.height = window.innerHeight * dpr;
+  scale = Math.min(canvas.width, canvas.height) / WORLD;
+  offsetX = (canvas.width - WORLD * scale) / 2;
+  offsetY = (canvas.height - WORLD * scale) / 2;
+}
+window.addEventListener("resize", resize);
+resize();
+
+// ---- Keyboard input (WASD + arrow keys) ----
+const keys = {};
+window.addEventListener("keydown", e => { keys[e.key.toLowerCase()] = true; });
+window.addEventListener("keyup", e => { keys[e.key.toLowerCase()] = false; });
+
+// ---- Touch joystick (appears where you touch) ----
+const joy = { active: false, id: null, baseX: 0, baseY: 0, knobX: 0, knobY: 0, dx: 0, dy: 0 };
+const JOY_RADIUS = 60;    // in screen CSS pixels
+
+canvas.addEventListener("pointerdown", e => {
+  if (e.pointerType === "mouse") return;   // mouse users use the keyboard
+  if (joy.active) return;
+  joy.active = true;
+  joy.id = e.pointerId;
+  joy.baseX = joy.knobX = e.clientX;
+  joy.baseY = joy.knobY = e.clientY;
+  joy.dx = joy.dy = 0;
+  canvas.setPointerCapture(e.pointerId);
+});
+
+canvas.addEventListener("pointermove", e => {
+  if (!joy.active || e.pointerId !== joy.id) return;
+  let vx = e.clientX - joy.baseX;
+  let vy = e.clientY - joy.baseY;
+  const dist = Math.hypot(vx, vy);
+  if (dist > JOY_RADIUS) {
+    vx = (vx / dist) * JOY_RADIUS;
+    vy = (vy / dist) * JOY_RADIUS;
+  }
+  joy.knobX = joy.baseX + vx;
+  joy.knobY = joy.baseY + vy;
+  joy.dx = vx / JOY_RADIUS;   // -1 to 1
+  joy.dy = vy / JOY_RADIUS;   // -1 to 1
+});
+
+function endJoy(e) {
+  if (e.pointerId !== joy.id) return;
+  joy.active = false;
+  joy.dx = joy.dy = 0;
+}
+canvas.addEventListener("pointerup", endJoy);
+canvas.addEventListener("pointercancel", endJoy);
+
+// ---- Update ----
+function update(dt) {
+  let dx = 0, dy = 0;
+
+  // keyboard
+  if (keys["w"] || keys["arrowup"]) dy -= 1;
+  if (keys["s"] || keys["arrowdown"]) dy += 1;
+  if (keys["a"] || keys["arrowleft"]) dx -= 1;
+  if (keys["d"] || keys["arrowright"]) dx += 1;
+
+  // joystick (overrides keyboard when in use)
+  if (joy.active) { dx = joy.dx; dy = joy.dy; }
+
+  // keep diagonal speed the same as straight speed
+  const len = Math.hypot(dx, dy);
+  if (len > 1) { dx /= len; dy /= len; }
+
+  player.x += dx * player.speed * dt;
+  player.y += dy * player.speed * dt;
+
+  // stay inside the world
+  const half = player.size / 2;
+  player.x = Math.max(half, Math.min(WORLD - half, player.x));
+  player.y = Math.max(half, Math.min(WORLD - half, player.y));
+}
+
+// ---- Draw the city ----
+function drawCity() {
+  // blocks / ground
+  ctx.fillStyle = "#4a5a4a";
+  ctx.fillRect(0, 0, WORLD, WORLD);
+
+  // roads
+  ctx.fillStyle = "#2b2b2f";
+  for (let p = BLOCK / 2; p < WORLD; p += BLOCK) {
+    ctx.fillRect(p - ROAD / 2, 0, ROAD, WORLD);   // vertical streets
+    ctx.fillRect(0, p - ROAD / 2, WORLD, ROAD);   // horizontal streets
+  }
+
+  // dashed center lines
+  ctx.strokeStyle = "#e8c547";
+  ctx.lineWidth = 2;
+  ctx.setLineDash([14, 14]);
+  for (let p = BLOCK / 2; p < WORLD; p += BLOCK) {
+    ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, WORLD); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(WORLD, p); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // simple building blocks (placeholders for Step 2)
+  ctx.fillStyle = "#6b6f78";
+  for (let bx = 0; bx < WORLD; bx += BLOCK) {
+    for (let by = 0; by < WORLD; by += BLOCK) {
+      const pad = ROAD / 2 + 10;
+      ctx.fillRect(bx + pad, by + pad, BLOCK - pad * 2, BLOCK - pad * 2);
+    }
+  }
+}
+
+// ---- Draw the player ----
+function drawPlayer() {
+  const s = player.size;
+  ctx.fillStyle = "#ff4d4d";
+  ctx.fillRect(player.x - s / 2, player.y - s / 2, s, s);
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(player.x - s / 2, player.y - s / 2, s, s);
+}
+
+// ---- Draw the joystick (screen space) ----
+function drawJoystick() {
+  if (!joy.active) return;
+  const dpr = window.devicePixelRatio || 1;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 0.5;
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(joy.baseX * dpr, joy.baseY * dpr, JOY_RADIUS * dpr, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 0.85;
+  ctx.beginPath();
+  ctx.arc(joy.knobX * dpr, joy.knobY * dpr, 26 * dpr, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+// ---- Draw the HUD ----
+function drawHUD() {
+  const dpr = window.devicePixelRatio || 1;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#fff";
+  ctx.font = `bold ${18 * dpr}px Arial, sans-serif`;
+  ctx.fillText("ROTJI  |  Step 1", 14 * dpr, 28 * dpr);
+  ctx.font = `${13 * dpr}px Arial, sans-serif`;
+  ctx.globalAlpha = 0.7;
+  ctx.fillText("Move: WASD / arrows, or touch and drag", 14 * dpr, 48 * dpr);
+  ctx.globalAlpha = 1;
+}
+
+// ---- Main loop ----
+let last = performance.now();
+
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);   // cap to avoid big jumps
+  last = now;
+
+  update(dt);
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#111";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // draw world scaled to fit the screen
+  ctx.setTransform(scale, 0, 0, scale, offsetX, offsetY);
+  drawCity();
+  drawPlayer();
+
+  drawJoystick();
+  drawHUD();
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
