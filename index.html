@@ -50,7 +50,7 @@
 <canvas id="game"></canvas>
 
 <script>
-// ===== ROTJI - STEP 2: ROT CITY (camera, big map, solid buildings, districts, landmarks) =====
+// ===== ROTJI - STEP 3: CARS (enter, drive, exit) =====
 
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
@@ -61,28 +61,23 @@ const B = 200;               // block size (distance between road centers)
 const ROAD = 64;             // road width
 const N = 16;                // city is N x N blocks
 const W = B * N;             // world size (3200 x 3200)
-const ZOOM = 640;            // how many world units fit across the shorter screen side
+const ZOOM = 640;            // world units visible across the shorter screen side (on foot)
 const RIVER_ROW = 8;         // block row where the river runs
 const BRIDGES = [
   { col: 3, name: "OLD BRIDGE" },
   { col: 8, name: "ROTJI BRIDGE" }
 ];
 
-// River rectangle (full width of the city)
 const RIVER_Y0 = RIVER_ROW * B + ROAD / 2;
 const RIVER_Y1 = (RIVER_ROW + 1) * B - ROAD / 2;
-
-// Park (2 x 2 blocks, south of the river)
 const PARK = { x: 7 * B + ROAD / 2, y: 10 * B + ROAD / 2, w: 2 * B - ROAD, h: 2 * B - ROAD };
 
-// Landmarks (block positions)
 const LANDMARKS = [
   { bx: 7,  by: 3, name: "ROTJI TOWER", color: "#c9a227", depth: 46, tower: true },
   { bx: 6,  by: 4, name: "ROTJI MALL",  color: "#b5338f", depth: 22 },
   { bx: 10, by: 5, name: "ROTJI CAFE",  color: "#d9822b", depth: 10, shrink: true }
 ];
 
-// District colors for buildings
 const PAL = {
   "WESTSIDE":  ["#9a5f4e", "#a86b58", "#8a5242"],
   "DOWNTOWN":  ["#5f7596", "#6b7d99", "#55657f", "#7889a6"],
@@ -90,6 +85,14 @@ const PAL = {
   "OLD ROT":   ["#7a5a48", "#6d5040", "#855f4a"],
   "PARK SIDE": ["#c9c3b0", "#bdb7a4", "#d4cdb8"],
   "SOUTHPORT": ["#5d7f86", "#6c8d94", "#4f6f76"]
+};
+
+// ---------- Vehicle types ----------
+const SPECS = {
+  taxi:   { name: "TAXI",   L: 46, W: 24, max: 330, acc: 360, turn: 2.4, color: "#f2c230", cabin: "#d9a91a", taxi: true },
+  sedan:  { name: "SEDAN",  L: 46, W: 23, max: 360, acc: 380, turn: 2.5, color: "#3b6fb6", cabin: "#2f5a96" },
+  sports: { name: "SPORTS", L: 48, W: 22, max: 470, acc: 520, turn: 2.7, color: "#d6283a", cabin: "#a81e2d" },
+  bus:    { name: "DANFO",  L: 72, W: 28, max: 260, acc: 230, turn: 1.7, color: "#e9a21f", cabin: "#c98a14", bus: true }
 };
 
 function districtOf(bx, by) {
@@ -113,29 +116,25 @@ function mulberry32(a) {
     return ((t ^ t >>> 14) >>> 0) / 4294967296;
   };
 }
-
 function shade(hex, f) {
   const n = parseInt(hex.slice(1), 16);
   const c = v => Math.max(0, Math.min(255, Math.round(v * f)));
   return `rgb(${c((n >> 16) & 255)},${c((n >> 8) & 255)},${c(n & 255)})`;
 }
-
-function inPark(bx, by) {
-  return bx >= 7 && bx <= 8 && by >= 10 && by <= 11;
-}
+function inPark(bx, by) { return bx >= 7 && bx <= 8 && by >= 10 && by <= 11; }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function angDiff(a, b) { return ((a - b + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI; }
 
 // ---------- Build the city once ----------
-const buildings = [];   // each: {x,y,w,h,roof,wall,depth,name?,tower?}
-const solids = [];      // rectangles the player cannot walk through
+const buildings = [];
+const solids = [];
 const trees = [];
 
 (function buildCity() {
   const rnd = mulberry32(2026);
-
   for (let by = 0; by < N; by++) {
     for (let bx = 0; bx < N; bx++) {
       if (by === RIVER_ROW || inPark(bx, by)) continue;
-
       const district = districtOf(bx, by);
       const pal = PAL[district];
       const pad = 12;
@@ -158,7 +157,6 @@ const trees = [];
       const gap = 8;
       const parts = [];
       const r = rnd();
-
       if (r < 0.3) {
         parts.push([x0, y0, bw, bh]);
       } else if (r < 0.65) {
@@ -174,7 +172,6 @@ const trees = [];
         parts.push([x0, y0, w2, h2], [x0 + w2 + gap, y0, w2, h2],
                    [x0, y0 + h2 + gap, w2, h2], [x0 + w2 + gap, y0 + h2 + gap, w2, h2]);
       }
-
       for (const [x, y, w, h] of parts) {
         const base = pal[Math.floor(rnd() * pal.length)];
         const roof = shade(base, 0.9 + rnd() * 0.25);
@@ -184,7 +181,6 @@ const trees = [];
     }
   }
 
-  // Water (solid) with gaps at the bridges
   const cols = BRIDGES.map(b => b.col).sort((a, b) => a - b);
   let cursor = 0;
   for (const c of cols) {
@@ -194,7 +190,6 @@ const trees = [];
   }
   solids.push({ x: cursor, y: RIVER_Y0, w: W - cursor, h: RIVER_Y1 - RIVER_Y0 });
 
-  // Park fountain (solid) and trees (decoration)
   solids.push({ x: PARK.x + PARK.w / 2 - 30, y: PARK.y + PARK.h / 2 - 30, w: 60, h: 60 });
   for (let i = 0; i < 38; i++) {
     const tx = PARK.x + 16 + rnd() * (PARK.w - 32);
@@ -202,45 +197,165 @@ const trees = [];
     if (Math.hypot(tx - (PARK.x + PARK.w / 2), ty - (PARK.y + PARK.h / 2)) < 60) continue;
     trees.push({ x: tx, y: ty, r: 10 + rnd() * 8, c: rnd() });
   }
-
   buildings.sort((a, b) => a.y - b.y);
 })();
 
 // ---------- Player ----------
-const player = { x: 8 * B, y: 4 * B, size: 20, speed: 230 };
+const player = { x: 8 * B, y: 4 * B, size: 20, speed: 230, car: null };
+
+// ---------- Cars ----------
+const cars = [];
+
+function circlesAt(c, x, y, a) {
+  const sp = c.spec, r = sp.W / 2 + 1;
+  const n = Math.max(2, Math.round(sp.L / (sp.W * 0.9)));
+  const half = sp.L / 2 - r;
+  const cs = Math.cos(a), sn = Math.sin(a);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const off = -half + (2 * half) * i / (n - 1);
+    out.push({ x: x + cs * off, y: y + sn * off, r });
+  }
+  return out;
+}
+
+// total overlap of a car (placed at x,y,angle a) with walls, water, other cars, world edge
+function penetration(c, x, y, a) {
+  const cs = circlesAt(c, x, y, a);
+  let pen = 0;
+  for (const ci of cs) {
+    for (let i = 0; i < solids.length; i++) {
+      const s = solids[i];
+      if (ci.x < s.x - ci.r || ci.x > s.x + s.w + ci.r || ci.y < s.y - ci.r || ci.y > s.y + s.h + ci.r) continue;
+      const px = Math.max(s.x, Math.min(ci.x, s.x + s.w));
+      const py = Math.max(s.y, Math.min(ci.y, s.y + s.h));
+      const d = Math.hypot(ci.x - px, ci.y - py);
+      if (d < ci.r) pen += ci.r - d;
+    }
+    for (const o of cars) {
+      if (o === c) continue;
+      if (Math.abs(o.x - x) > 100 || Math.abs(o.y - y) > 100) continue;
+      for (const oc of circlesAt(o, o.x, o.y, o.a)) {
+        const d = Math.hypot(ci.x - oc.x, ci.y - oc.y);
+        if (d < ci.r + oc.r) pen += ci.r + oc.r - d;
+      }
+    }
+    if (ci.x < ci.r) pen += ci.r - ci.x;
+    if (ci.y < ci.r) pen += ci.r - ci.y;
+    if (ci.x > W - ci.r) pen += ci.x - (W - ci.r);
+    if (ci.y > W - ci.r) pen += ci.y - (W - ci.r);
+  }
+  return pen;
+}
+
+function addCar(type, x, y, a) {
+  cars.push({ x, y, a, speed: 0, spec: SPECS[type], type, driven: false });
+}
+
+(function spawnCars() {
+  // starter cars close to where you spawn
+  addCar("taxi", 1618, 900, Math.PI / 2);
+  addCar("sports", 1700, 818, 0);
+  addCar("bus", 1480, 784, Math.PI);
+
+  const rnd = mulberry32(77);
+  const types = ["taxi", "taxi", "taxi", "sedan", "sedan", "sedan", "sports", "bus"];
+  for (let k = 0; k < 160 && cars.length < 36; k++) {
+    const vertical = rnd() < 0.5;
+    const road = 1 + Math.floor(rnd() * (N - 1));
+    const seg = Math.floor(rnd() * N);
+    const side = rnd() < 0.5 ? -1 : 1;
+    const t = types[Math.floor(rnd() * types.length)];
+    const spec = SPECS[t];
+    const off = (spec.W >= 28 ? 16 : 18) * side;
+    const along = seg * B + ROAD / 2 + spec.L / 2 + 16 + rnd() * (B - ROAD - spec.L - 32);
+    let x, y, a;
+    if (vertical) {
+      if (seg === RIVER_ROW) continue;
+      x = road * B + off; y = along; a = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+    } else {
+      if (road === RIVER_ROW || road === RIVER_ROW + 1) continue;
+      y = road * B + off; x = along; a = side < 0 ? 0 : Math.PI;
+    }
+    if (x > PARK.x - 40 && x < PARK.x + PARK.w + 40 && y > PARK.y - 40 && y < PARK.y + PARK.h + 40) continue;
+    const tmp = { x, y, a, spec };
+    if (penetration(tmp, x, y, a) > 0) continue;
+    cars.push({ x, y, a, speed: 0, spec, type: t, driven: false });
+  }
+})();
 
 // ---------- Screen / camera ----------
-let scale = 1;
-let camX = 0, camY = 0;
+let scale = 1, zoom = ZOOM;
+let camFX = 0, camFY = 0, camRot = 0;   // camera focus point and rotation
 
 function resize() {
   const dpr = window.devicePixelRatio || 1;
   canvas.width = window.innerWidth * dpr;
   canvas.height = window.innerHeight * dpr;
-  scale = Math.min(canvas.width, canvas.height) / ZOOM;
+  scale = Math.min(canvas.width, canvas.height) / zoom;
 }
 window.addEventListener("resize", resize);
 resize();
 
-function updateCamera() {
-  const vw = canvas.width / scale;
-  const vh = canvas.height / scale;
-  camX = player.x - vw / 2;
-  camY = player.y - vh / 2;
-  camX = vw >= W ? (W - vw) / 2 : Math.max(0, Math.min(W - vw, camX));
-  camY = vh >= W ? (W - vh) / 2 : Math.max(0, Math.min(W - vh, camY));
+function updateCamera(dt) {
+  const car = player.car;
+  const targetZoom = car ? ZOOM + Math.abs(car.speed) * 0.7 : ZOOM;
+  zoom += (targetZoom - zoom) * Math.min(1, 2.5 * dt);
+  scale = Math.min(canvas.width, canvas.height) / zoom;
+  let fx = player.x, fy = player.y;
+  if (car) { fx += Math.cos(car.a) * car.speed * 0.25; fy += Math.sin(car.a) * car.speed * 0.25; }
+  camFX = fx; camFY = fy;
+  // while driving, rotate the world so the car always points up the screen
+  const targetRot = car ? (-Math.PI / 2 - car.a) : 0;
+  camRot += angDiff(targetRot, camRot) * Math.min(1, 6 * dt);
 }
 
 // ---------- Input: keyboard ----------
 const keys = {};
-window.addEventListener("keydown", e => { keys[e.key.toLowerCase()] = true; });
+window.addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  if (k === "e" && !e.repeat) doAction();
+});
 window.addEventListener("keyup", e => { keys[e.key.toLowerCase()] = false; });
 
-// ---------- Input: touch joystick ----------
+// ---------- Input: touch (walking joystick + driving buttons) ----------
 const joy = { active: false, id: null, baseX: 0, baseY: 0, knobX: 0, knobY: 0, dx: 0, dy: 0 };
 const JOY_RADIUS = 60;
+let nearCarObj = null;
+
+// on-screen driving buttons (like a real mobile driving game)
+const held = { left: false, right: false, gas: false, brake: false };
+const btnPointers = {};
+
+function touchButtons() {
+  const w = window.innerWidth, h = window.innerHeight;
+  if (player.car) {
+    return [
+      { id: "left",  x: 58,      y: h - 84,  r: 38 },
+      { id: "right", x: 146,     y: h - 84,  r: 38 },
+      { id: "gas",   x: w - 58,  y: h - 96,  r: 44 },
+      { id: "brake", x: w - 150, y: h - 76,  r: 36 },
+      { id: "exit",  x: w - 58,  y: h - 196, r: 32 }
+    ];
+  }
+  if (nearCarObj) return [{ id: "enter", x: w - 64, y: h - 130, r: 40 }];
+  return [];
+}
 
 canvas.addEventListener("pointerdown", e => {
+  for (const b of touchButtons()) {
+    if (Math.hypot(e.clientX - b.x, e.clientY - b.y) <= b.r + 10) {
+      if (b.id === "enter" || b.id === "exit") doAction();
+      else {
+        held[b.id] = true;
+        btnPointers[e.pointerId] = b.id;
+        canvas.setPointerCapture(e.pointerId);
+      }
+      return;
+    }
+  }
+  if (player.car) return;                               // no joystick while driving
   if (e.pointerType === "mouse" || joy.active) return;
   joy.active = true;
   joy.id = e.pointerId;
@@ -260,15 +375,21 @@ canvas.addEventListener("pointermove", e => {
   joy.dx = vx / JOY_RADIUS;
   joy.dy = vy / JOY_RADIUS;
 });
-function endJoy(e) {
-  if (e.pointerId !== joy.id) return;
-  joy.active = false;
-  joy.dx = joy.dy = 0;
+function endTouch(e) {
+  if (e.pointerId === joy.id) { joy.active = false; joy.dx = joy.dy = 0; }
+  const id = btnPointers[e.pointerId];
+  if (id) { held[id] = false; delete btnPointers[e.pointerId]; }
 }
-canvas.addEventListener("pointerup", endJoy);
-canvas.addEventListener("pointercancel", endJoy);
+canvas.addEventListener("pointerup", endTouch);
+canvas.addEventListener("pointercancel", endTouch);
 
-// ---------- Collisions ----------
+function releaseAllTouch() {
+  joy.active = false; joy.dx = joy.dy = 0;
+  held.left = held.right = held.gas = held.brake = false;
+  for (const k in btnPointers) delete btnPointers[k];
+}
+
+// ---------- Walking collisions (walls, water, parked cars) ----------
 function hitsSolid(x, y) {
   const half = player.size / 2;
   const l = x - half, r = x + half, t = y - half, b = y + half;
@@ -276,10 +397,64 @@ function hitsSolid(x, y) {
     const s = solids[i];
     if (r > s.x && l < s.x + s.w && b > s.y && t < s.y + s.h) return true;
   }
+  for (const c of cars) {
+    if (c.driven) continue;
+    if (Math.abs(c.x - x) > 70 || Math.abs(c.y - y) > 70) continue;
+    for (const ci of circlesAt(c, c.x, c.y, c.a)) {
+      const px = Math.max(l, Math.min(ci.x, r));
+      const py = Math.max(t, Math.min(ci.y, b));
+      if (Math.hypot(ci.x - px, ci.y - py) < ci.r) return true;
+    }
+  }
   return false;
 }
 
-// ---------- Location names (districts, bridges) ----------
+// ---------- Enter / exit ----------
+function nearestCar() {
+  let best = null, bd = 1e9;
+  for (const c of cars) {
+    const d = Math.hypot(c.x - player.x, c.y - player.y);
+    if (d < c.spec.L / 2 + 38 && d < bd) { best = c; bd = d; }
+  }
+  return best;
+}
+
+function enterCar(c) {
+  releaseAllTouch();
+  player.car = c;
+  c.driven = true;
+  c.speed = 0;
+  c.sv = 0;
+  player.x = c.x; player.y = c.y;
+}
+
+function exitCar() {
+  const c = player.car;
+  if (!c) return;
+  c.driven = false;
+  c.speed = 0;
+  releaseAllTouch();
+  const d = c.spec.W / 2 + 18;
+  const tries = [[c.a - Math.PI / 2, d], [c.a + Math.PI / 2, d],
+                 [c.a + Math.PI, c.spec.L / 2 + 16], [c.a, c.spec.L / 2 + 16]];
+  player.car = null;
+  for (const [ang, dist] of tries) {
+    const px = c.x + Math.cos(ang) * dist, py = c.y + Math.sin(ang) * dist;
+    if (!hitsSolid(px, py)) { player.x = px; player.y = py; return; }
+  }
+  player.x = c.x + Math.cos(c.a - Math.PI / 2) * d;
+  player.y = c.y + Math.sin(c.a - Math.PI / 2) * d;
+}
+
+function doAction() {
+  if (player.car) exitCar();
+  else {
+    const c = nearestCar();
+    if (c) enterCar(c);
+  }
+}
+
+// ---------- Location names ----------
 function locationName() {
   const x = player.x, y = player.y;
   if (y >= RIVER_Y0 && y <= RIVER_Y1) {
@@ -297,8 +472,8 @@ function locationName() {
 let currentPlace = "";
 let bannerTime = 0;
 
-// ---------- Update ----------
-function update(dt) {
+// ---------- Update: on foot ----------
+function walk(dt) {
   let dx = 0, dy = 0;
   if (keys["w"] || keys["arrowup"]) dy -= 1;
   if (keys["s"] || keys["arrowdown"]) dy += 1;
@@ -308,16 +483,75 @@ function update(dt) {
 
   const len = Math.hypot(dx, dy);
   if (len > 1) { dx /= len; dy /= len; }
+  {
+    const cr = Math.cos(camRot), sr = Math.sin(camRot);
+    const wx = dx * cr + dy * sr, wy = -dx * sr + dy * cr;
+    dx = wx; dy = wy;
+  }
 
-  // move one axis at a time so you slide along walls
+  const stuck = hitsSolid(player.x, player.y);   // if somehow overlapping, allow moving free
   const nx = player.x + dx * player.speed * dt;
-  if (!hitsSolid(nx, player.y)) player.x = nx;
+  if (stuck || !hitsSolid(nx, player.y)) player.x = nx;
   const ny = player.y + dy * player.speed * dt;
-  if (!hitsSolid(player.x, ny)) player.y = ny;
+  if (stuck || !hitsSolid(player.x, ny)) player.y = ny;
 
   const half = player.size / 2;
   player.x = Math.max(half, Math.min(W - half, player.x));
   player.y = Math.max(half, Math.min(W - half, player.y));
+}
+
+// ---------- Update: driving ----------
+function driveCar(c, dt) {
+  const sp = c.spec;
+  const kUp = keys["w"] || keys["arrowup"], kDown = keys["s"] || keys["arrowdown"];
+  const kL = keys["a"] || keys["arrowleft"], kR = keys["d"] || keys["arrowright"];
+  const gas = kUp || held.gas, brk = kDown || held.brake;
+  const left = kL || held.left, right = kR || held.right;
+  const throttle = (gas ? 1 : 0) - (brk ? 1 : 0);
+  const steerTarget = (right ? 1 : 0) - (left ? 1 : 0);
+  c.sv = (c.sv || 0) + (steerTarget - (c.sv || 0)) * Math.min(1, 9 * dt);   // smooth steering
+  const steer = c.sv;
+
+  // speed
+  if (throttle > 0) {
+    c.speed += (c.speed < 0 ? sp.acc * 2.2 : sp.acc) * throttle * dt;
+  } else if (throttle < 0) {
+    c.speed -= (c.speed > 0 ? sp.acc * 2.6 : sp.acc * 0.7) * (-throttle) * dt;
+  } else {
+    const f = Math.min(Math.abs(c.speed), 220 * dt);
+    c.speed -= Math.sign(c.speed) * f;
+  }
+  c.speed = clamp(c.speed, -sp.max * 0.4, sp.max);
+
+  const curPen = penetration(c, c.x, c.y, c.a);
+
+  // steering
+  const grip = clamp(Math.abs(c.speed) / 90, 0.15, 1);
+  const flip = c.speed >= 0 ? 1 : -1;
+  const turnScale = 1 - 0.35 * Math.abs(c.speed) / sp.max;
+  const newA = c.a + steer * sp.turn * grip * flip * turnScale * dt;
+  if (penetration(c, c.x, c.y, newA) <= curPen + 0.01) c.a = newA;
+
+  // movement (slide along walls)
+  const vx = Math.cos(c.a) * c.speed * dt;
+  const vy = Math.sin(c.a) * c.speed * dt;
+  let hit = false;
+  let pen0 = penetration(c, c.x, c.y, c.a);
+  if (penetration(c, c.x + vx, c.y, c.a) <= pen0 + 0.001) { c.x += vx; } else hit = true;
+  pen0 = penetration(c, c.x, c.y, c.a);
+  if (penetration(c, c.x, c.y + vy, c.a) <= pen0 + 0.001) { c.y += vy; } else hit = true;
+  if (hit) c.speed *= Math.max(0, 1 - 6 * dt);
+
+  player.x = c.x;
+  player.y = c.y;
+}
+
+// ---------- Update ----------
+function update(dt) {
+  if (player.car) driveCar(player.car, dt);
+  else walk(dt);
+
+  nearCarObj = player.car ? null : nearestCar();
 
   const place = locationName();
   if (place !== currentPlace) {
@@ -326,31 +560,48 @@ function update(dt) {
   }
   if (bannerTime > 0) bannerTime -= dt;
 
-  updateCamera();
+  updateCamera(dt);
 }
 
 // ---------- Drawing helpers ----------
 function label(text, cx, cy, size, color) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(-camRot);                    // keep text upright when the camera rotates
   ctx.font = `bold ${size}px Arial, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineWidth = size / 5;
   ctx.strokeStyle = "rgba(0,0,0,0.75)";
-  ctx.strokeText(text, cx, cy);
+  ctx.strokeText(text, 0, 0);
   ctx.fillStyle = color;
-  ctx.fillText(text, cx, cy);
+  ctx.fillText(text, 0, 0);
+  ctx.restore();
+}
+
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
 }
 
 // ---------- Draw the city ----------
 function drawWorld(t) {
   const vw = canvas.width / scale, vh = canvas.height / scale;
-  const vx0 = camX - 40, vy0 = camY - 40, vx1 = camX + vw + 40, vy1 = camY + vh + 40;
+  const R = Math.hypot(vw, vh) / 2 + 40;
+  const vx0 = camFX - R, vy0 = camFY - R, vx1 = camFX + R, vy1 = camFY + R;
 
-  // sidewalk ground
   ctx.fillStyle = "#7d8086";
   ctx.fillRect(0, 0, W, W);
 
-  // roads
   const i0 = Math.max(0, Math.floor(vx0 / B) - 1), i1 = Math.min(N, Math.ceil(vx1 / B) + 1);
   const j0 = Math.max(0, Math.floor(vy0 / B) - 1), j1 = Math.min(N, Math.ceil(vy1 / B) + 1);
 
@@ -358,7 +609,6 @@ function drawWorld(t) {
   for (let i = i0; i <= i1; i++) ctx.fillRect(i * B - ROAD / 2, 0, ROAD, W);
   for (let j = j0; j <= j1; j++) ctx.fillRect(0, j * B - ROAD / 2, W, ROAD);
 
-  // dashed center lines (only between intersections)
   ctx.strokeStyle = "#e8c547";
   ctx.lineWidth = 2;
   ctx.setLineDash([14, 12]);
@@ -378,7 +628,6 @@ function drawWorld(t) {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // river
   if (vy1 > RIVER_Y0 && vy0 < RIVER_Y1) {
     ctx.fillStyle = "#2a5d8f";
     ctx.fillRect(0, RIVER_Y0, W, RIVER_Y1 - RIVER_Y0);
@@ -395,24 +644,20 @@ function drawWorld(t) {
     }
     ctx.stroke();
 
-    // bridges
     for (const br of BRIDGES) {
       const bx = br.col * B;
       const big = br.name === "ROTJI BRIDGE";
       ctx.fillStyle = big ? "#3a3a44" : "#34343a";
       ctx.fillRect(bx - ROAD / 2, RIVER_Y0 - 2, ROAD, RIVER_Y1 - RIVER_Y0 + 4);
-      // rails
       ctx.fillStyle = big ? "#d9b84a" : "#9a9a9a";
       ctx.fillRect(bx - ROAD / 2, RIVER_Y0 - 2, 4, RIVER_Y1 - RIVER_Y0 + 4);
       ctx.fillRect(bx + ROAD / 2 - 4, RIVER_Y0 - 2, 4, RIVER_Y1 - RIVER_Y0 + 4);
-      // center dashes
       ctx.strokeStyle = "#e8c547";
       ctx.lineWidth = 2;
       ctx.setLineDash([14, 12]);
       ctx.beginPath(); ctx.moveTo(bx, RIVER_Y0); ctx.lineTo(bx, RIVER_Y1); ctx.stroke();
       ctx.setLineDash([]);
       if (big) {
-        // stone towers on both sides
         ctx.fillStyle = "#8c7f6a";
         const mid = (RIVER_Y0 + RIVER_Y1) / 2;
         ctx.fillRect(bx - ROAD / 2 - 30, mid - 22, 26, 44);
@@ -427,13 +672,12 @@ function drawWorld(t) {
     }
   }
 
-  // park
   ctx.fillStyle = "#3f7a3f";
   ctx.fillRect(PARK.x, PARK.y, PARK.w, PARK.h);
-  ctx.fillStyle = "#c9bd98";                         // paths
+  ctx.fillStyle = "#c9bd98";
   ctx.fillRect(PARK.x + PARK.w / 2 - 8, PARK.y, 16, PARK.h);
   ctx.fillRect(PARK.x, PARK.y + PARK.h / 2 - 8, PARK.w, 16);
-  ctx.fillStyle = "#8fb8d8";                         // fountain
+  ctx.fillStyle = "#8fb8d8";
   ctx.beginPath(); ctx.arc(PARK.x + PARK.w / 2, PARK.y + PARK.h / 2, 32, 0, 7); ctx.fill();
   ctx.fillStyle = "#cfe6f5";
   ctx.beginPath(); ctx.arc(PARK.x + PARK.w / 2, PARK.y + PARK.h / 2, 14, 0, 7); ctx.fill();
@@ -445,7 +689,12 @@ function drawWorld(t) {
   }
   label("ROTJI PARK", PARK.x + PARK.w / 2, PARK.y + 22, 18, "#ffffff");
 
-  // buildings (wall first, roof on top gives a simple 3D look)
+  // cars on the road (drawn under the building roofs)
+  for (const c of cars) {
+    if (c.x < vx0 - 60 || c.x > vx1 + 60 || c.y < vy0 - 60 || c.y > vy1 + 60) continue;
+    drawCar(c);
+  }
+
   for (const b of buildings) {
     if (b.x > vx1 || b.x + b.w < vx0 || b.y > vy1 || b.y + b.h + b.depth < vy0) continue;
     ctx.fillStyle = b.wall;
@@ -460,7 +709,6 @@ function drawWorld(t) {
       ctx.fillRect(b.x + b.w * 0.25, b.y + b.h * 0.25, b.w * 0.5, b.h * 0.5);
     }
   }
-  // landmark labels on top
   for (const b of buildings) {
     if (!b.name) continue;
     if (b.x > vx1 || b.x + b.w < vx0 || b.y > vy1 || b.y + b.h < vy0) continue;
@@ -468,7 +716,48 @@ function drawWorld(t) {
   }
 }
 
+function drawCar(c) {
+  const sp = c.spec, L = sp.L, Wd = sp.W;
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.rotate(c.a);
+
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  rr(-L / 2 + 3, -Wd / 2 + 3, L, Wd, 6); ctx.fill();
+
+  ctx.fillStyle = sp.color;
+  rr(-L / 2, -Wd / 2, L, Wd, 6); ctx.fill();
+
+  if (sp.bus) {
+    ctx.fillStyle = "#1b1b1b";                       // danfo stripe
+    ctx.fillRect(-L / 2 + 4, -2, L - 14, 4);
+    ctx.fillStyle = "#1b2a3a";                       // side windows
+    for (let i = 0; i < 5; i++) ctx.fillRect(-L / 2 + 8 + i * 11, -Wd / 2 + 3, 8, 4);
+    for (let i = 0; i < 5; i++) ctx.fillRect(-L / 2 + 8 + i * 11, Wd / 2 - 7, 8, 4);
+    ctx.fillStyle = "#1b2a3a";                       // windshield
+    ctx.fillRect(L / 2 - 9, -Wd / 2 + 3, 5, Wd - 6);
+  } else {
+    ctx.fillStyle = sp.cabin;                        // roof
+    rr(-L * 0.2, -Wd / 2 + 3, L * 0.42, Wd - 6, 4); ctx.fill();
+    ctx.fillStyle = "#1b2a3a";                       // windshield + rear window
+    ctx.fillRect(L * 0.22, -Wd / 2 + 4, L * 0.12, Wd - 8);
+    ctx.fillRect(-L * 0.32, -Wd / 2 + 4, L * 0.08, Wd - 8);
+    if (sp.taxi) {
+      ctx.fillStyle = "#fff8d0";                     // roof sign
+      ctx.fillRect(-4, -4, 8, 8);
+    }
+  }
+  ctx.fillStyle = "#fffbe0";                         // headlights
+  ctx.fillRect(L / 2 - 3, -Wd / 2 + 2, 3, 4);
+  ctx.fillRect(L / 2 - 3, Wd / 2 - 6, 3, 4);
+  ctx.fillStyle = "#c0212b";                         // tail lights
+  ctx.fillRect(-L / 2, -Wd / 2 + 2, 3, 4);
+  ctx.fillRect(-L / 2, Wd / 2 - 6, 3, 4);
+  ctx.restore();
+}
+
 function drawPlayer() {
+  if (player.car) return;
   const s = player.size;
   ctx.fillStyle = "rgba(0,0,0,0.3)";
   ctx.fillRect(player.x - s / 2 + 3, player.y - s / 2 + 3, s, s);
@@ -477,6 +766,16 @@ function drawPlayer() {
   ctx.strokeStyle = "#fff";
   ctx.lineWidth = 2;
   ctx.strokeRect(player.x - s / 2, player.y - s / 2, s, s);
+}
+
+function drawNearRing(t) {
+  if (!nearCarObj) return;
+  const c = nearCarObj;
+  ctx.strokeStyle = "rgba(255,215,106," + (0.6 + 0.3 * Math.sin(t * 6)) + ")";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(c.x, c.y, Math.max(c.spec.L, c.spec.W) * 0.7 + 8, 0, Math.PI * 2);
+  ctx.stroke();
 }
 
 // ---------- Screen-space UI ----------
@@ -491,6 +790,51 @@ function drawJoystick() {
   ctx.globalAlpha = 1;
 }
 
+function drawTouchButtons() {
+  const dpr = window.devicePixelRatio || 1;
+  for (const b of touchButtons()) {
+    const cx = b.x * dpr, cy = b.y * dpr, r = b.r * dpr;
+    const down = held[b.id];
+    ctx.globalAlpha = down ? 0.9 : 0.6;
+    ctx.fillStyle = b.id === "exit" ? "#d6283a" : b.id === "enter" ? "#f2c230" : "#cfd3d8";
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 3 * dpr;
+    ctx.strokeStyle = down ? "#ffd76a" : "rgba(255,255,255,0.85)";
+    ctx.stroke();
+
+    ctx.fillStyle = b.id === "exit" ? "#ffffff" : "#1b1b1b";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    if (b.id === "left" || b.id === "right") {
+      const d = b.id === "left" ? -1 : 1;     // -1 points left, 1 points right
+      ctx.beginPath();
+      ctx.moveTo(cx - d * 14 * dpr, cy - 16 * dpr);
+      ctx.lineTo(cx + d * 14 * dpr, cy);
+      ctx.lineTo(cx - d * 14 * dpr, cy + 16 * dpr);
+      ctx.closePath();
+      ctx.fill();
+    } else if (b.id === "gas") {
+      rr(cx - 14 * dpr, cy - 28 * dpr, 28 * dpr, 44 * dpr, 6 * dpr); ctx.fill();
+      ctx.fillStyle = "#cfd3d8";
+      for (let i = 0; i < 4; i++) ctx.fillRect(cx - 9 * dpr, cy - 22 * dpr + i * 8 * dpr, 18 * dpr, 3 * dpr);
+      ctx.fillStyle = "#1b1b1b";
+      ctx.font = `bold ${11 * dpr}px Arial, sans-serif`;
+      ctx.fillText("GAS", cx, cy + 27 * dpr);
+    } else if (b.id === "brake") {
+      rr(cx - 17 * dpr, cy - 16 * dpr, 34 * dpr, 22 * dpr, 5 * dpr); ctx.fill();
+      ctx.fillStyle = "#cfd3d8";
+      for (let i = 0; i < 2; i++) ctx.fillRect(cx - 12 * dpr, cy - 11 * dpr + i * 8 * dpr, 24 * dpr, 3 * dpr);
+      ctx.fillStyle = "#1b1b1b";
+      ctx.font = `bold ${10 * dpr}px Arial, sans-serif`;
+      ctx.fillText("BRAKE", cx, cy + 19 * dpr);
+    } else {
+      ctx.font = `bold ${14 * dpr}px Arial, sans-serif`;
+      ctx.fillText(b.id === "exit" ? "EXIT" : "ENTER", cx, cy);
+    }
+  }
+}
+
 function drawHUD() {
   const dpr = window.devicePixelRatio || 1;
   ctx.textAlign = "left";
@@ -499,13 +843,30 @@ function drawHUD() {
   ctx.strokeStyle = "rgba(0,0,0,0.7)";
   ctx.fillStyle = "#fff";
   ctx.font = `bold ${18 * dpr}px Arial, sans-serif`;
-  ctx.strokeText("ROTJI  |  Step 2", 14 * dpr, 28 * dpr);
-  ctx.fillText("ROTJI  |  Step 2", 14 * dpr, 28 * dpr);
+  ctx.strokeText("ROTJI  |  Step 3", 14 * dpr, 28 * dpr);
+  ctx.fillText("ROTJI  |  Step 3", 14 * dpr, 28 * dpr);
   ctx.font = `${13 * dpr}px Arial, sans-serif`;
   ctx.strokeText("Rot City: " + currentPlace, 14 * dpr, 48 * dpr);
   ctx.fillText("Rot City: " + currentPlace, 14 * dpr, 48 * dpr);
+  const hint = player.car ? "Hold GAS to go, use the arrows to steer (keys: WASD)"
+    : (nearCarObj ? "Tap ENTER to get in (or press E)" : "Walk up to a car (touch and drag to walk)");
+  ctx.globalAlpha = 0.85;
+  ctx.font = `${12 * dpr}px Arial, sans-serif`;
+  ctx.strokeText(hint, 14 * dpr, 66 * dpr);
+  ctx.fillText(hint, 14 * dpr, 66 * dpr);
+  ctx.globalAlpha = 1;
 
-  // district banner
+  if (player.car) {
+    ctx.textAlign = "right";
+    ctx.font = `bold ${22 * dpr}px Arial, sans-serif`;
+    const kmh = Math.round(Math.abs(player.car.speed) * 0.3) + " km/h";
+    ctx.strokeText(kmh, canvas.width - 14 * dpr, 28 * dpr);
+    ctx.fillText(kmh, canvas.width - 14 * dpr, 28 * dpr);
+    ctx.font = `${12 * dpr}px Arial, sans-serif`;
+    ctx.strokeText(player.car.spec.name, canvas.width - 14 * dpr, 46 * dpr);
+    ctx.fillText(player.car.spec.name, canvas.width - 14 * dpr, 46 * dpr);
+  }
+
   if (bannerTime > 0) {
     const a = Math.min(1, bannerTime);
     ctx.globalAlpha = a;
@@ -531,12 +892,17 @@ function loop(now) {
   ctx.fillStyle = "#111";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  ctx.setTransform(scale, 0, 0, scale, -camX * scale, -camY * scale);
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate(camRot);
+  ctx.scale(scale, scale);
+  ctx.translate(-camFX, -camFY);
   drawWorld(now / 1000);
+  drawNearRing(now / 1000);
   drawPlayer();
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   drawJoystick();
+  drawTouchButtons();
   drawHUD();
 
   requestAnimationFrame(loop);
