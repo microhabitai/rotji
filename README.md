@@ -31,7 +31,7 @@ The project is built in public. Every step is a working, playable version, and t
 - [x] **Step 1:** moving player, keyboard and touch joystick
 - [x] **Step 2:** Rot City with scrolling camera, solid buildings, six districts, a river, Rotji Bridge, Rotji Park and landmarks
 - [x] **Step 3:** cars: enter, drive and exit taxis, sedans, sports cars and danfo buses
-- [ ] **Step 4:** pedestrians and traffic
+- [x] **Step 4:** pedestrians on the sidewalks and self-driving traffic
 - [ ] **Step 5:** missions
 - [ ] **Step 6:** cash, health, HUD and minimap
 - [ ] **Step 7:** police and wanted level
