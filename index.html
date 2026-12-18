@@ -57,11 +57,12 @@ const ctx = canvas.getContext("2d");
 canvas.addEventListener("contextmenu", e => e.preventDefault());
 
 // ---------- World settings ----------
-const B = 200;               // block size (distance between road centers)
-const ROAD = 64;             // road width
+const B = 280;               // block size (distance between road centers)
+const ROAD = 128;            // road width: two lanes each way
 const N = 16;                // city is N x N blocks
-const W = B * N;             // world size (3200 x 3200)
-const ZOOM = 640;            // world units visible across the shorter screen side (on foot)
+const W = B * N;             // world size (4480 x 4480)
+const HALF = ROAD / 2;
+const ZOOM = 720;            // world units visible across the shorter screen side (on foot)
 const RIVER_ROW = 8;         // block row where the river runs
 const BRIDGES = [
   { col: 3, name: "OLD BRIDGE" },
@@ -77,6 +78,21 @@ const LANDMARKS = [
   { bx: 6,  by: 4, name: "ROTJI MALL",  color: "#b5338f", depth: 22 },
   { bx: 10, by: 5, name: "ROTJI CAFE",  color: "#d9822b", depth: 10, shrink: true }
 ];
+
+// Car parks (one block each) and a motor park for danfo buses
+const LOTS = [
+  { bx: 8,  by: 3,  type: "car", starter: true },
+  { bx: 3,  by: 2,  type: "car" },
+  { bx: 12, by: 2,  type: "car" },
+  { bx: 2,  by: 5,  type: "car" },
+  { bx: 13, by: 6,  type: "car" },
+  { bx: 12, by: 4,  type: "motor" },
+  { bx: 4,  by: 11, type: "car" },
+  { bx: 11, by: 13, type: "car" },
+  { bx: 6,  by: 14, type: "car" }
+];
+function isLot(bx, by) { return LOTS.some(l => l.bx === bx && l.by === by); }
+function lotRect(bx, by) { return { x: bx * B + HALF + 8, y: by * B + HALF + 8, w: B - ROAD - 16, h: B - ROAD - 16 }; }
 
 const PAL = {
   "WESTSIDE":  ["#9a5f4e", "#a86b58", "#8a5242"],
@@ -138,7 +154,7 @@ const trees = [];
   const rnd = mulberry32(2026);
   for (let by = 0; by < N; by++) {
     for (let bx = 0; bx < N; bx++) {
-      if (by === RIVER_ROW || inPark(bx, by)) continue;
+      if (by === RIVER_ROW || inPark(bx, by) || isLot(bx, by)) continue;
       const district = districtOf(bx, by);
       const pal = PAL[district];
       const pad = 12;
@@ -205,7 +221,7 @@ const trees = [];
 })();
 
 // ---------- Player ----------
-const player = { x: 1638, y: 768, size: 20, speed: 90, car: null };
+const player = { x: 8 * B + HALF + 6, y: 4 * B - HALF, size: 20, speed: 90, car: null };
 
 // ---------- Cars ----------
 const cars = [];
@@ -256,11 +272,10 @@ function addCar(type, x, y, a) {
   cars.push({ x, y, a, speed: 0, spec: SPECS[type], type, driven: false });
 }
 
-// ---------- Traffic network (roads cars drive on, built before parked cars so they stay clear) ----------
+// ---------- Traffic network (roads cars drive on) ----------
+const LANE_OFFS = [16, 48];           // inner lane and curb lane, measured from the road's center line
 const tNodes = {};
-const tEdges = [];                    // one-way lanes between crossings
-const trafficSegV = new Set();        // vertical road pieces used by traffic ("road_piece")
-const trafficSegH = new Set();
+const tEdges = [];                    // one-way roads between crossings
 
 (function buildTrafficNet() {
   const nk = (i, j) => i + "," + j;
@@ -269,11 +284,9 @@ const trafficSegH = new Set();
   }
   function connect(a, b) {
     const dx = Math.sign(b.x - a.x), dy = Math.sign(b.y - a.y);
+    const len = Math.hypot(b.x - a.x, b.y - a.y) - ROAD;          // between the two crossings' edges
     for (const [from, to, ddx, ddy] of [[a, b, dx, dy], [b, a, -dx, -dy]]) {
-      const rx = -ddy, ry = ddx;                                   // the driver's right-hand side
-      const sx = from.x + ddx * 32 + rx * 16, sy = from.y + ddy * 32 + ry * 16;
-      const ex = to.x - ddx * 32 + rx * 16, ey = to.y - ddy * 32 + ry * 16;
-      const edge = { a: from, b: to, dx: ddx, dy: ddy, sx, sy, ex, ey, len: Math.hypot(ex - sx, ey - sy) };
+      const edge = { a: from, b: to, dx: ddx, dy: ddy, len };
       from.out.push(edge);
       tEdges.push(edge);
     }
@@ -284,49 +297,40 @@ const trafficSegH = new Set();
       if (j0 <= RIVER_ROW && j1 > RIVER_ROW && !BRIDGES.some(b => b.col === i)) continue;   // no road across the river
       if (i === 8 && j0 >= 10 && j1 <= 12) continue;                                          // no road through the park
       connect(tNodes[nk(i, j0)], tNodes[nk(i, j1)]);
-      for (let g = j0; g < j1; g++) trafficSegV.add(i + "_" + g);
     }
   }
   for (const j of TRAFFIC_ROWS) {
     for (let k = 0; k < TRAFFIC_COLS.length - 1; k++) {
-      const i0 = TRAFFIC_COLS[k], i1 = TRAFFIC_COLS[k + 1];
-      connect(tNodes[nk(i0, j)], tNodes[nk(i1, j)]);
-      for (let g = i0; g < i1; g++) trafficSegH.add(j + "_" + g);
+      connect(tNodes[nk(TRAFFIC_COLS[k], j)], tNodes[nk(TRAFFIC_COLS[k + 1], j)]);
     }
   }
 })();
 
-(function spawnCars() {
-  // starter cars close to where you spawn
-  addCar("taxi", 1535, 818, 0);
-  addCar("sports", 1700, 818, 0);
-  addCar("bus", 1470, 784, Math.PI);
+// a point on a lane: s is the distance from the first crossing's edge
+function lanePoint(e, off, s) {
+  const rx = -e.dy, ry = e.dx;                                    // the driver's right-hand side
+  return { x: e.a.x + e.dx * (HALF + s) + rx * off, y: e.a.y + e.dy * (HALF + s) + ry * off };
+}
 
-  const rnd = mulberry32(77);
-  const types = ["taxi", "taxi", "taxi", "sedan", "sedan", "sedan", "sports", "bus"];
-  for (let k = 0; k < 160 && cars.length < 36; k++) {
-    const vertical = rnd() < 0.5;
-    const road = 1 + Math.floor(rnd() * (N - 1));
-    const seg = Math.floor(rnd() * N);
-    const side = rnd() < 0.5 ? -1 : 1;
-    const t = types[Math.floor(rnd() * types.length)];
-    const spec = SPECS[t];
-    const off = (spec.W >= 28 ? 16 : 18) * side;
-    const along = seg * B + ROAD / 2 + spec.L / 2 + 16 + rnd() * (B - ROAD - spec.L - 32);
-    let x, y, a;
-    if (vertical) {
-      if (seg === RIVER_ROW) continue;
-      if (trafficSegV.has(road + "_" + seg)) continue;
-      x = road * B + off; y = along; a = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+const rndLot = mulberry32(77);
+(function parkCars() {
+  const types = ["taxi", "taxi", "sedan", "sedan", "sedan", "sports"];
+  for (const lot of LOTS) {
+    const r = lotRect(lot.bx, lot.by);
+    if (lot.type === "motor") {
+      for (let k = 0; k < 3; k++) {
+        if (k === 2 && rndLot() < 0.5) continue;                     // the first two bays always have a bus
+        addCar("bus", r.x + 4 + (k + 0.5) * 40, r.y + 4 + 42, -Math.PI / 2);
+      }
     } else {
-      if (road === RIVER_ROW || road === RIVER_ROW + 1) continue;
-      if (trafficSegH.has(road + "_" + seg)) continue;
-      y = road * B + off; x = along; a = side < 0 ? 0 : Math.PI;
+      const starters = ["taxi", "sports", "sedan"];
+      for (let k = 0; k < 4; k++) {
+        let t;
+        if (lot.starter) { if (k >= starters.length) continue; t = starters[k]; }
+        else { if (rndLot() < 0.3) continue; t = types[Math.floor(rndLot() * types.length)]; }
+        addCar(t, r.x + 4 + (k + 0.5) * 32, r.y + 4 + 25, -Math.PI / 2);
+      }
     }
-    if (x > PARK.x - 40 && x < PARK.x + PARK.w + 40 && y > PARK.y - 40 && y < PARK.y + PARK.h + 40) continue;
-    const tmp = { x, y, a, spec };
-    if (penetration(tmp, x, y, a) > 0) continue;
-    cars.push({ x, y, a, speed: 0, spec, type: t, driven: false });
   }
 })();
 
@@ -362,8 +366,15 @@ function nearbyFrom(grid, x, y, rad) {
   return out;
 }
 
-// ---------- Traffic (cars that drive themselves and turn at crossings) ----------
+// ---------- Traffic (cars that drive themselves: two lanes each way, turning at crossings) ----------
 const rndT = mulberry32(555);
+
+function laneAfter(e, n, lane) {            // which lane a car uses after turning from road e onto road n
+  const cross = e.dx * n.dy - e.dy * n.dx;
+  if (cross > 0) return 1;                  // right turn: curb lane
+  if (cross < 0) return 0;                  // left turn: inner lane
+  return lane;                              // straight on: keep the lane
+}
 
 function spawnTrafficCar(minFromPlayer) {
   const types = ["taxi", "taxi", "taxi", "sedan", "sedan", "sedan", "bus", "sports"];
@@ -371,18 +382,19 @@ function spawnTrafficCar(minFromPlayer) {
     const e = tEdges[Math.floor(rndT() * tEdges.length)];
     const t = types[Math.floor(rndT() * types.length)];
     const spec = SPECS[t];
+    const lane = rndT() < 0.5 ? 0 : 1;
     const lo = spec.L / 2 + 12, hi = e.len - spec.L / 2 - 30;
     if (hi <= lo) continue;
     const s = lo + rndT() * (hi - lo);
-    const x = e.sx + e.dx * s, y = e.sy + e.dy * s, a = Math.atan2(e.dy, e.dx);
-    if (Math.hypot(x - player.x, y - player.y) < minFromPlayer) continue;
+    const p = lanePoint(e, LANE_OFFS[lane], s), a = Math.atan2(e.dy, e.dx);
+    if (Math.hypot(p.x - player.x, p.y - player.y) < minFromPlayer) continue;
     let clear = true;
-    for (const o of cars) { if (Math.hypot(o.x - x, o.y - y) < 95) { clear = false; break; } }
+    for (const o of cars) { if (Math.hypot(o.x - p.x, o.y - p.y) < 95) { clear = false; break; } }
     if (!clear) continue;
-    if (penetration({ x, y, a, spec }, x, y, a) > 0) continue;
+    if (penetration({ x: p.x, y: p.y, a, spec }, p.x, p.y, a) > 0) continue;
     const cruise = 90 + rndT() * 45;
-    const c = { x, y, a, speed: cruise * 0.6, spec, type: t, driven: false,
-                ai: { edge: e, s, mode: "lane", next: null, owned: [], cruise, stuckT: 0, ghost: 0, u: 0, bz: null } };
+    const c = { x: p.x, y: p.y, a, speed: cruise * 0.6, spec, type: t, driven: false,
+                ai: { edge: e, lane, s, mode: "lane", next: null, nextLane: 0, owned: [], cruise, stuckT: 0, ghost: 0, u: 0, bz: null } };
     cars.push(c);
     return c;
   }
@@ -390,7 +402,7 @@ function spawnTrafficCar(minFromPlayer) {
 }
 
 (function spawnTraffic() {
-  for (let k = 0; k < 70; k++) spawnTrafficCar(140);
+  for (let k = 0; k < 80; k++) spawnTrafficCar(140);
 })();
 
 function chooseNext(e) {
@@ -424,15 +436,14 @@ function bezierAt(bz, u) {
 }
 
 // is there room for car c at the start of lane n? (stops cars turning into a lane that is full)
-function entryClear(n, c) {
+function entryClear(n, lane, c) {
   const sp = c.spec;
   for (const d of [sp.L / 2, sp.L + 10]) {
-    const qx = n.sx + n.dx * d, qy = n.sy + n.dy * d;
-    for (const o of cars) {
+    const q = lanePoint(n, LANE_OFFS[lane], d);
+    for (const o of nearbyFrom(carGrid, q.x, q.y, 90)) {
       if (o === c) continue;
-      if (Math.abs(o.x - qx) > 90 || Math.abs(o.y - qy) > 90) continue;
       for (const ci of circlesAt(o, o.x, o.y, o.a)) {
-        if (Math.hypot(ci.x - qx, ci.y - qy) < ci.r + sp.W / 2 + 4) return false;
+        if (Math.hypot(ci.x - q.x, ci.y - q.y) < ci.r + sp.W / 2 + 4) return false;
       }
     }
   }
@@ -445,9 +456,10 @@ function updateTraffic(dt) {
     const ai = c.ai;
     if (!ai || c.driven) continue;
     const e = ai.edge, sp = c.spec;
+    const off = LANE_OFFS[ai.lane];
     // far from the player and not in the middle of a crossing: just wait
     if (ai.mode === "lane" && ai.owned.length === 0 &&
-        (Math.abs(c.x - player.x) > 1150 || Math.abs(c.y - player.y) > 1150)) continue;
+        (Math.abs(c.x - player.x) > 1400 || Math.abs(c.y - player.y) > 1400)) continue;
 
     const ca = Math.cos(c.a), sa = Math.sin(c.a);
     const look = 40 + c.speed * 0.7;
@@ -480,10 +492,11 @@ function updateTraffic(dt) {
     }
 
     if (ai.mode === "lane") {
-      if (!ai.next) ai.next = chooseNext(e);
+      if (!ai.next) { ai.next = chooseNext(e); ai.nextLane = laneAfter(e, ai.next, ai.lane); }
       const toBox = e.len - ai.s - sp.L / 2;
       // ask for the crossing ahead; only one car may be inside it at a time
-      if (!ai.owned.includes(e.b) && toBox < 30 && (ghost || ((!e.b.owner || e.b.owner === c) && entryClear(ai.next, c)))) {
+      if (!ai.owned.includes(e.b) && toBox < 30 &&
+          (ghost || ((!e.b.owner || e.b.owner === c) && entryClear(ai.next, ai.nextLane, c)))) {
         e.b.owner = c; ai.owned.push(e.b);
       }
       if (!ai.owned.includes(e.b) && !ghost) {
@@ -500,15 +513,16 @@ function updateTraffic(dt) {
         // reached the crossing: start the turn (or drive straight on)
         if (!ai.owned.includes(e.b)) { e.b.owner = c; ai.owned.push(e.b); }
         const n = ai.next;
-        const ex = e.ex, ey = e.ey, xx = n.sx, xy = n.sy;
+        const E = lanePoint(e, off, e.len), X = lanePoint(n, LANE_OFFS[ai.nextLane], 0);
         let px, py;
-        if (n.dx === e.dx && n.dy === e.dy) { px = (ex + xx) / 2; py = (ey + xy) / 2; }
-        else { const t = (xx - ex) * e.dx + (xy - ey) * e.dy; px = ex + e.dx * t; py = ey + e.dy * t; }
-        ai.bz = { ex, ey, px, py, xx, xy, len: Math.max(20, (Math.hypot(px - ex, py - ey) + Math.hypot(xx - px, xy - py)) * 0.9) };
+        if (n.dx === e.dx && n.dy === e.dy) { px = (E.x + X.x) / 2; py = (E.y + X.y) / 2; }
+        else { const t = (X.x - E.x) * e.dx + (X.y - E.y) * e.dy; px = E.x + e.dx * t; py = E.y + e.dy * t; }
+        ai.bz = { ex: E.x, ey: E.y, px, py, xx: X.x, xy: X.y,
+                  len: Math.max(20, (Math.hypot(px - E.x, py - E.y) + Math.hypot(X.x - px, X.y - py)) * 0.9) };
         ai.mode = "turn"; ai.u = 0;
       }
-      c.x = e.sx + e.dx * Math.min(ai.s, e.len);
-      c.y = e.sy + e.dy * Math.min(ai.s, e.len);
+      const q = lanePoint(e, off, Math.min(ai.s, e.len));
+      c.x = q.x; c.y = q.y;
       c.a = Math.atan2(e.dy, e.dx);
       if (ai.s >= sp.L / 2 + 4) releaseOwned(c, e.b);       // our tail has left the last crossing
     } else {
@@ -518,19 +532,20 @@ function updateTraffic(dt) {
       else c.speed = Math.max(target, c.speed - 420 * dt);
       ai.u += c.speed * dt / ai.bz.len;
       if (ai.u >= 1) {
-        ai.edge = ai.next; ai.next = null; ai.s = 0; ai.mode = "lane";
-        c.x = ai.edge.sx; c.y = ai.edge.sy; c.a = Math.atan2(ai.edge.dy, ai.edge.dx);
+        ai.edge = ai.next; ai.lane = ai.nextLane; ai.next = null; ai.s = 0; ai.mode = "lane";
+        const q = lanePoint(ai.edge, LANE_OFFS[ai.lane], 0);
+        c.x = q.x; c.y = q.y; c.a = Math.atan2(ai.edge.dy, ai.edge.dx);
       } else {
         const q = bezierAt(ai.bz, ai.u);
         c.x = q.x; c.y = q.y; c.a = Math.atan2(q.hy, q.hx);
       }
     }
 
-    // a jam that does not clear: let this car drive through for a moment
+    // a jam that does not clear: put the car elsewhere if nobody is looking, or let it squeeze through
     if (c.speed < 3) ai.stuckT += dt; else ai.stuckT = 0;
     if (ai.stuckT > 14) {
-      if (Math.abs(c.x - player.x) > 700 || Math.abs(c.y - player.y) > 700) removed.push(c);   // out of sight: put it elsewhere
-      else { ai.ghost = 5; ai.stuckT = 0; }                                                     // in sight: let it squeeze through
+      if (Math.abs(c.x - player.x) > 700 || Math.abs(c.y - player.y) > 700) removed.push(c);
+      else { ai.ghost = 5; ai.stuckT = 0; }
     }
     if (ai.ghost > 0) ai.ghost -= dt;
   }
@@ -543,7 +558,7 @@ function updateTraffic(dt) {
 }
 
 // ---------- Pedestrians (people walking the sidewalks) ----------
-const SIDEWALK = 38;                       // distance from a road's center line to the sidewalk line
+const SIDEWALK = HALF + 6;                       // distance from a road's center line to the sidewalk line
 
 function pointHitsSolid(x, y, r) {
   for (let i = 0; i < solids.length; i++) {
@@ -668,7 +683,7 @@ function moveWithWalls(p, dx, dy) {
 function updatePeds(dt) {
   const car = player.car;
   for (const p of peds) {
-    if (p.state === "walk" && (Math.abs(p.x - player.x) > 1100 || Math.abs(p.y - player.y) > 1100)) continue;   // too far to matter
+    if (p.state === "walk" && (Math.abs(p.x - player.x) > 1300 || Math.abs(p.y - player.y) > 1300)) continue;   // too far to matter
     // a fast car coming close makes people jump away
     if (car && p.state === "walk" && Math.abs(car.speed) > 40) {
       const dx = p.x - car.x, dy = p.y - car.y;
@@ -1080,24 +1095,44 @@ function drawWorld(t) {
   for (let i = i0; i <= i1; i++) ctx.fillRect(i * B - ROAD / 2, 0, ROAD, W);
   for (let j = j0; j <= j1; j++) ctx.fillRect(0, j * B - ROAD / 2, W, ROAD);
 
-  ctx.strokeStyle = "#e8c547";
+  // lane markings: double yellow in the middle, white dashes between lanes
+  const m = HALF + 8;                                   // lines stop a little before each crossing
   ctx.lineWidth = 2;
+  ctx.strokeStyle = "#e8c547";
+  ctx.beginPath();
+  for (let i = i0; i <= i1; i++) for (let g = j0; g < j1; g++) for (const o of [-2.5, 2.5]) {
+    ctx.moveTo(i * B + o, g * B + m); ctx.lineTo(i * B + o, (g + 1) * B - m);
+  }
+  for (let j = j0; j <= j1; j++) for (let g = i0; g < i1; g++) for (const o of [-2.5, 2.5]) {
+    ctx.moveTo(g * B + m, j * B + o); ctx.lineTo((g + 1) * B - m, j * B + o);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(255,255,255,0.65)";
   ctx.setLineDash([14, 12]);
   ctx.beginPath();
-  for (let i = i0; i <= i1; i++) {
-    for (let s = j0; s < j1; s++) {
-      ctx.moveTo(i * B, s * B + ROAD / 2 + 6);
-      ctx.lineTo(i * B, (s + 1) * B - ROAD / 2 - 6);
-    }
+  for (let i = i0; i <= i1; i++) for (let g = j0; g < j1; g++) for (const o of [-32, 32]) {
+    ctx.moveTo(i * B + o, g * B + m); ctx.lineTo(i * B + o, (g + 1) * B - m);
   }
-  for (let j = j0; j <= j1; j++) {
-    for (let s = i0; s < i1; s++) {
-      ctx.moveTo(s * B + ROAD / 2 + 6, j * B);
-      ctx.lineTo((s + 1) * B - ROAD / 2 - 6, j * B);
-    }
+  for (let j = j0; j <= j1; j++) for (let g = i0; g < i1; g++) for (const o of [-32, 32]) {
+    ctx.moveTo(g * B + m, j * B + o); ctx.lineTo((g + 1) * B - m, j * B + o);
   }
   ctx.stroke();
   ctx.setLineDash([]);
+
+  // crosswalks, where people cross
+  ctx.fillStyle = "rgba(255,255,255,0.8)";
+  ctx.beginPath();
+  for (let i = i0; i <= i1; i++) {
+    for (let j = j0; j <= j1; j++) {
+      for (const sg of [-1, 1]) {
+        for (let k = 0; k < 8; k++) {
+          ctx.rect(i * B - HALF + 4 + k * 16, j * B + sg * (HALF + 6) - 5, 8, 10);
+          ctx.rect(i * B + sg * (HALF + 6) - 5, j * B - HALF + 4 + k * 16, 10, 8);
+        }
+      }
+    }
+  }
+  ctx.fill();
 
   if (vy1 > RIVER_Y0 && vy0 < RIVER_Y1) {
     ctx.fillStyle = "#2a5d8f";
@@ -1125,8 +1160,16 @@ function drawWorld(t) {
       ctx.fillRect(bx + ROAD / 2 - 4, RIVER_Y0 - 2, 4, RIVER_Y1 - RIVER_Y0 + 4);
       ctx.strokeStyle = "#e8c547";
       ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(bx - 2.5, RIVER_Y0); ctx.lineTo(bx - 2.5, RIVER_Y1);
+      ctx.moveTo(bx + 2.5, RIVER_Y0); ctx.lineTo(bx + 2.5, RIVER_Y1);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(255,255,255,0.65)";
       ctx.setLineDash([14, 12]);
-      ctx.beginPath(); ctx.moveTo(bx, RIVER_Y0); ctx.lineTo(bx, RIVER_Y1); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(bx - 32, RIVER_Y0); ctx.lineTo(bx - 32, RIVER_Y1);
+      ctx.moveTo(bx + 32, RIVER_Y0); ctx.lineTo(bx + 32, RIVER_Y1);
+      ctx.stroke();
       ctx.setLineDash([]);
       if (big) {
         ctx.fillStyle = "#8c7f6a";
@@ -1160,7 +1203,26 @@ function drawWorld(t) {
   }
   label("ROTJI PARK", PARK.x + PARK.w / 2, PARK.y + 22, 18, "#ffffff");
 
-  // cars on the road (drawn under the building roofs)
+  // car parks and the motor park
+  for (const lot of LOTS) {
+    const r = lotRect(lot.bx, lot.by);
+    if (r.x > vx1 || r.x + r.w < vx0 || r.y > vy1 || r.y + r.h < vy0) continue;
+    ctx.fillStyle = "#2f3136";
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.strokeStyle = "#5a5d65";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    ctx.fillStyle = "rgba(255,255,255,0.75)";
+    if (lot.type === "motor") {
+      for (let k = 0; k <= 3; k++) ctx.fillRect(r.x + 4 + k * 40 - 1, r.y + 4, 2, 84);
+    } else {
+      for (let k = 0; k <= 4; k++) ctx.fillRect(r.x + 4 + k * 32 - 1, r.y + 4, 2, 50);
+    }
+    label(lot.type === "motor" ? "MOTOR PARK" : "CAR PARK", r.x + r.w / 2, r.y + r.h - 24, 15, "#9fd0ff");
+    label("P", r.x + r.w / 2, r.y + r.h - 50, 22, "#9fd0ff");
+  }
+
+  // cars (drawn under the building roofs)
   for (const c of cars) {
     if (c.x < vx0 - 60 || c.x > vx1 + 60 || c.y < vy0 - 60 || c.y > vy1 + 60) continue;
     drawCar(c);
