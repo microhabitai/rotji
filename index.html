@@ -50,7 +50,7 @@
 <canvas id="game"></canvas>
 
 <script>
-// ===== ROTJI - STEP 4: PEDESTRIANS AND TRAFFIC =====
+// ===== ROTJI - STEP 5: MISSIONS =====
 
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
@@ -1026,6 +1026,217 @@ function driveCar(c, dt) {
   player.y = c.y;
 }
 
+// ---------- Missions ----------
+let money = 0;
+let mission = null;                 // the mission being played, or null
+let missionCooldown = 0;            // short pause so a finished mission does not restart at once
+const missionBanner = { text: "", sub: "", t: 0, color: "#ffd76a" };
+
+function showBanner(text, sub, color) {
+  missionBanner.text = text; missionBanner.sub = sub || ""; missionBanner.t = 3.2; missionBanner.color = color || "#ffd76a";
+}
+
+// gold "!" markers: walk into one to start that mission
+const MISSION_GIVERS = [
+  { id: "taxi",     name: "TAXI RUN",        reward: 500,  x: 8 * B + HALF + 6, y: 4 * B - HALF - 60 },
+  { id: "delivery", name: "DELIVERY",        reward: 800,  x: 8 * B + HALF, y: 4 * B + HALF + 60 },
+  { id: "race",     name: "CHECKPOINT RACE", reward: 1200, x: 8 * B - HALF, y: 4 * B - HALF - 60 }
+];
+
+function missionDef(id) {
+  if (id === "taxi") {
+    return { title: "TAXI RUN", reward: 500, time: 75, steps: [
+      { x: 8 * B, y: 10 * B + 15, r: 52, needCar: true, text: "Drive the fare to Rotji Park" }
+    ] };
+  }
+  if (id === "delivery") {
+    const lot = lotRect(3, 2);
+    return { title: "DELIVERY", reward: 800, time: 105, steps: [
+      { x: lot.x + lot.w / 2, y: lot.y + lot.h - 30, r: 44, needCar: false, text: "Pick up the package at the car park", done: "Package collected! Now deliver it." },
+      { x: 10 * B + B / 2, y: 5 * B + 70, r: 52, needCar: true, text: "Deliver it to Rotji Cafe" }
+    ] };
+  }
+  // checkpoint race around Downtown
+  const loop = [[11, 3], [11, 6], [8, 6], [5, 6], [5, 3], [8, 3]];
+  return { title: "CHECKPOINT RACE", reward: 1200, time: 65,
+    steps: loop.map((p, k) => ({ x: p[0] * B, y: p[1] * B, r: 62, needCar: true,
+      text: "Checkpoint " + (k + 1) + " of " + loop.length, done: k < loop.length - 1 ? "Checkpoint " + (k + 1) + " of " + loop.length : "" })) };
+}
+
+function startMission(id) {
+  const def = missionDef(id);
+  mission = { def, step: 0, timeLeft: def.time };
+  showBanner("MISSION: " + def.title, def.steps[0].text, "#ffd76a");
+}
+
+function endMission(success) {
+  if (success) {
+    money += mission.def.reward;
+    showBanner("MISSION COMPLETE", "+$" + mission.def.reward, "#6be28a");
+  } else {
+    showBanner("MISSION FAILED", "Out of time. Try again.", "#ff6b6b");
+  }
+  mission = null;
+  missionCooldown = 4;
+}
+
+function updateMission(dt) {
+  if (missionBanner.t > 0) missionBanner.t -= dt;
+  if (missionCooldown > 0) missionCooldown -= dt;
+  if (!mission) {
+    if (missionCooldown > 0) return;
+    for (const g of MISSION_GIVERS) {
+      if (Math.hypot(player.x - g.x, player.y - g.y) < 34) { startMission(g.id); break; }
+    }
+    return;
+  }
+  mission.timeLeft -= dt;
+  const step = mission.def.steps[mission.step];
+  const d = Math.hypot(player.x - step.x, player.y - step.y);
+  if (d < step.r && (!step.needCar || player.car)) {
+    mission.step++;
+    if (mission.step >= mission.def.steps.length) { endMission(true); return; }
+    showBanner(step.done || "Good!", mission.def.steps[mission.step].text, "#ffd76a");
+  }
+  if (mission && mission.timeLeft <= 0) endMission(false);
+}
+
+function drawMissionWorld(t) {
+  const pulse = 0.5 + 0.5 * Math.sin(t * 4);
+  // the gold "!" markers
+  if (!mission) {
+    for (const g of MISSION_GIVERS) {
+      if (Math.abs(g.x - camFX) > 1400 || Math.abs(g.y - camFY) > 1400) continue;
+      ctx.fillStyle = "rgba(255,215,106," + (0.18 + 0.12 * pulse) + ")";
+      ctx.beginPath(); ctx.arc(g.x, g.y, 30 + 4 * pulse, 0, 7); ctx.fill();
+      ctx.strokeStyle = "#ffd76a";
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(g.x, g.y, 26, 0, 7); ctx.stroke();
+      label("!", g.x, g.y, 26, "#ffd76a");
+      if (Math.hypot(player.x - g.x, player.y - g.y) < 320) {
+        label(g.name, g.x, g.y - 44, 14, "#ffffff");
+        label("$" + g.reward, g.x, g.y - 62, 13, "#6be28a");
+      }
+    }
+    return;
+  }
+  // where to go
+  const step = mission.def.steps[mission.step];
+  const next = mission.def.steps[mission.step + 1];
+  if (next && mission.def.steps.length > 2) {                    // race: show the checkpoint after this one, dimmer
+    ctx.strokeStyle = "rgba(255,215,106,0.35)";
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(next.x, next.y, next.r, 0, 7); ctx.stroke();
+  }
+  ctx.fillStyle = "rgba(255,215,106," + (0.16 + 0.1 * pulse) + ")";
+  ctx.beginPath(); ctx.arc(step.x, step.y, step.r, 0, 7); ctx.fill();
+  ctx.strokeStyle = "#ffd76a";
+  ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(step.x, step.y, step.r * (1 + 0.06 * pulse), 0, 7); ctx.stroke();
+  ctx.fillStyle = "#ffd76a";                                      // diamond marker
+  ctx.strokeStyle = "#1b1b1b";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(step.x, step.y - 16); ctx.lineTo(step.x + 12, step.y); ctx.lineTo(step.x, step.y + 16); ctx.lineTo(step.x - 12, step.y);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+}
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.ceil(sec));
+  return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
+}
+
+function drawMissionHUD(t) {
+  const dpr = window.devicePixelRatio || 1;
+  ctx.textBaseline = "alphabetic";
+  ctx.lineWidth = 3 * dpr;
+  ctx.strokeStyle = "rgba(0,0,0,0.75)";
+
+  // cash
+  ctx.textAlign = "right";
+  ctx.font = `bold ${20 * dpr}px Arial, sans-serif`;
+  ctx.fillStyle = "#6be28a";
+  const cash = "$" + money.toLocaleString("en-US");
+  ctx.strokeText(cash, canvas.width - 14 * dpr, 28 * dpr);
+  ctx.fillText(cash, canvas.width - 14 * dpr, 28 * dpr);
+
+  ctx.textAlign = "left";
+  if (!mission) {
+    ctx.font = `${12 * dpr}px Arial, sans-serif`;
+    ctx.fillStyle = "#ffd76a";
+    const hint = "Walk into a gold ! to start a mission";
+    ctx.strokeText(hint, 14 * dpr, 86 * dpr);
+    ctx.fillText(hint, 14 * dpr, 86 * dpr);
+  } else {
+    const step = mission.def.steps[mission.step];
+    const dist = Math.round(Math.hypot(player.x - step.x, player.y - step.y) * 0.4);
+    ctx.fillStyle = "#ffd76a";
+    ctx.font = `bold ${16 * dpr}px Arial, sans-serif`;
+    ctx.strokeText(mission.def.title, 14 * dpr, 92 * dpr);
+    ctx.fillText(mission.def.title, 14 * dpr, 92 * dpr);
+    ctx.fillStyle = "#fff";
+    ctx.font = `${13 * dpr}px Arial, sans-serif`;
+    const obj = (step.needCar && !player.car) ? "Get in a car!" : step.text;
+    ctx.strokeText(obj, 14 * dpr, 112 * dpr);
+    ctx.fillText(obj, 14 * dpr, 112 * dpr);
+    ctx.font = `bold ${14 * dpr}px Arial, sans-serif`;
+    const low = mission.timeLeft < 10;
+    ctx.fillStyle = low ? "#ff6b6b" : "#fff";
+    const info = dist + " m      " + fmtTime(mission.timeLeft);
+    ctx.strokeText(info, 14 * dpr, 132 * dpr);
+    ctx.fillText(info, 14 * dpr, 132 * dpr);
+
+    // arrow at the screen edge when the target is off screen
+    const cr = Math.cos(camRot), sr = Math.sin(camRot);
+    const dx = step.x - camFX, dy = step.y - camFY;
+    const sx = (dx * cr - dy * sr) * scale, sy = (dx * sr + dy * cr) * scale;
+    const cx = canvas.width / 2, cy = canvas.height / 2, mg = 56 * dpr;
+    if (Math.abs(sx) > cx - mg || Math.abs(sy) > cy - mg) {
+      const k = Math.min((cx - mg) / Math.max(1e-6, Math.abs(sx)), (cy - mg) / Math.max(1e-6, Math.abs(sy)));
+      const ax = cx + sx * k, ay = cy + sy * k;
+      const ang = Math.atan2(sy, sx);
+      ctx.save();
+      ctx.translate(ax, ay);
+      ctx.rotate(ang);
+      ctx.fillStyle = "#ffd76a";
+      ctx.strokeStyle = "#1b1b1b";
+      ctx.lineWidth = 3 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(18 * dpr, 0); ctx.lineTo(-12 * dpr, -14 * dpr); ctx.lineTo(-6 * dpr, 0); ctx.lineTo(-12 * dpr, 14 * dpr);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.restore();
+      ctx.textAlign = "center";
+      ctx.font = `bold ${12 * dpr}px Arial, sans-serif`;
+      ctx.fillStyle = "#fff";
+      ctx.lineWidth = 3 * dpr;
+      ctx.strokeStyle = "rgba(0,0,0,0.75)";
+      ctx.strokeText(dist + " m", ax, ay + (ay < cy ? 30 : -22) * dpr);
+      ctx.fillText(dist + " m", ax, ay + (ay < cy ? 30 : -22) * dpr);
+    }
+  }
+
+  // big message in the middle (mission started / complete / failed)
+  if (missionBanner.t > 0) {
+    const a = Math.min(1, missionBanner.t);
+    ctx.globalAlpha = a;
+    ctx.textAlign = "center";
+    ctx.lineWidth = 6 * dpr;
+    ctx.strokeStyle = "rgba(0,0,0,0.85)";
+    ctx.font = `bold ${30 * dpr}px Arial, sans-serif`;
+    ctx.strokeText(missionBanner.text, canvas.width / 2, 190 * dpr);
+    ctx.fillStyle = missionBanner.color;
+    ctx.fillText(missionBanner.text, canvas.width / 2, 190 * dpr);
+    if (missionBanner.sub) {
+      ctx.font = `bold ${18 * dpr}px Arial, sans-serif`;
+      ctx.lineWidth = 5 * dpr;
+      ctx.strokeText(missionBanner.sub, canvas.width / 2, 220 * dpr);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(missionBanner.sub, canvas.width / 2, 220 * dpr);
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
 // ---------- Update ----------
 function update(dt) {
   if (player.car) driveCar(player.car, dt);
@@ -1036,6 +1247,7 @@ function update(dt) {
   updateTraffic(dt);
   buildCarGrid();
   updatePeds(dt);
+  updateMission(dt);
 
   nearCarObj = player.car ? null : nearestCar();
 
@@ -1404,8 +1616,8 @@ function drawHUD() {
   ctx.strokeStyle = "rgba(0,0,0,0.7)";
   ctx.fillStyle = "#fff";
   ctx.font = `bold ${18 * dpr}px Arial, sans-serif`;
-  ctx.strokeText("ROTJI  |  Step 4", 14 * dpr, 28 * dpr);
-  ctx.fillText("ROTJI  |  Step 4", 14 * dpr, 28 * dpr);
+  ctx.strokeText("ROTJI  |  Step 5", 14 * dpr, 28 * dpr);
+  ctx.fillText("ROTJI  |  Step 5", 14 * dpr, 28 * dpr);
   ctx.font = `${13 * dpr}px Arial, sans-serif`;
   ctx.strokeText("Rot City: " + currentPlace, 14 * dpr, 48 * dpr);
   ctx.fillText("Rot City: " + currentPlace, 14 * dpr, 48 * dpr);
@@ -1421,11 +1633,11 @@ function drawHUD() {
     ctx.textAlign = "right";
     ctx.font = `bold ${22 * dpr}px Arial, sans-serif`;
     const kmh = Math.round(Math.abs(player.car.speed) * 0.3) + " km/h";
-    ctx.strokeText(kmh, canvas.width - 14 * dpr, 28 * dpr);
-    ctx.fillText(kmh, canvas.width - 14 * dpr, 28 * dpr);
+    ctx.strokeText(kmh, canvas.width - 14 * dpr, 56 * dpr);
+    ctx.fillText(kmh, canvas.width - 14 * dpr, 56 * dpr);
     ctx.font = `${12 * dpr}px Arial, sans-serif`;
-    ctx.strokeText(player.car.spec.name, canvas.width - 14 * dpr, 46 * dpr);
-    ctx.fillText(player.car.spec.name, canvas.width - 14 * dpr, 46 * dpr);
+    ctx.strokeText(player.car.spec.name, canvas.width - 14 * dpr, 74 * dpr);
+    ctx.fillText(player.car.spec.name, canvas.width - 14 * dpr, 74 * dpr);
   }
 
   if (bannerTime > 0) {
@@ -1459,12 +1671,14 @@ function loop(now) {
   ctx.translate(-camFX, -camFY);
   drawWorld(now / 1000);
   drawNearRing(now / 1000);
+  drawMissionWorld(now / 1000);
   drawPlayer();
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   drawJoystick();
   drawTouchButtons();
   drawHUD();
+  drawMissionHUD(now / 1000);
 
   requestAnimationFrame(loop);
 }
